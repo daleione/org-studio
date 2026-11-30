@@ -124,7 +124,7 @@ impl WorkspaceWindow {
                     Ok(()) => {
                         this.recent_documents.retain(|d| d.path != source);
                         crate::recent_documents::record_success(&mut this.recent_documents, target);
-                        this.invalidate_file_overview_frames();
+                        this.invalidate_file_overview_frames(cx);
                         if this.document_session() == Some(&document) {
                             this.sync_document_watch(cx);
                         }

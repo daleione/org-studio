@@ -40,6 +40,7 @@ impl WorkspaceWindow {
         width: f32,
         status: Option<AnyElement>,
         entity: Entity<Self>,
+        cx: &gpui::App,
     ) -> Option<AnyElement> {
         let p = self
             .prefix_hint
@@ -47,9 +48,7 @@ impl WorkspaceWindow {
             .as_ref()
             .filter(|p| p.pane == pane)?;
         let available = (width - 2. * status_line::FLOATING_STATUS_INSET).max(1.);
-        let shape = self
-            .status
-            .sample_shell(available, std::time::Instant::now());
+        let shape = self.status.sample_shell(available, cx);
         Some(
             status_line::floating_status_container(shape.height)
                 .occlude()

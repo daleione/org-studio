@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::status_line::shell::finish_shell_animation;
 
 #[gpui::test]
 fn measured_layout_fits_both_languages_and_has_no_empty_columns(cx: &mut gpui::TestAppContext) {
@@ -101,7 +102,6 @@ fn prefix_scroll_does_not_move_the_document(cx: &mut gpui::TestAppContext) {
     use crate::document::{ByteOffset, ByteRange, EditTransaction, TextEdit};
     use gpui::{point, px, size};
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     cx.simulate_resize(size(px(390.), px(600.)));
     let editor = w.update(cx, |w, cx| {
@@ -152,7 +152,6 @@ fn prefix_scroll_does_not_move_the_document(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn prefix_discovery_waits_then_descends_and_returns_to_status(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
     w.update(cx, |w, cx| w.create_buffer("notes.org".into(), None, cx));
@@ -162,7 +161,7 @@ fn prefix_discovery_waits_then_descends_and_returns_to_status(cx: &mut gpui::Tes
     cx.run_until_parked();
     w.update(cx, |w, _| assert!(!w.prefix_hint_visible()));
     cx.executor().advance_clock(Duration::from_millis(401));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     w.update(cx, |w, _| {
         let p = w.prefix_hint.presentation.as_ref().unwrap();
         assert_eq!(p.prefix, "C-c");
@@ -172,13 +171,13 @@ fn prefix_discovery_waits_then_descends_and_returns_to_status(cx: &mut gpui::Tes
     assert!(root.size.height > status.size.height);
     assert_eq!(root.bottom(), status.bottom());
     cx.simulate_keystrokes("v");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     w.update(cx, |w, _| {
         assert_eq!(w.prefix_hint.presentation.as_ref().unwrap().prefix, "C-c v")
     });
     assert!(cx.debug_bounds("floating-status-line").unwrap().size.height < root.size.height);
     cx.simulate_keystrokes("ctrl-g");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     assert_eq!(cx.debug_bounds("floating-status-line").unwrap(), status);
     w.update(cx, |w, cx| {
         assert!(!w.prefix_hint_visible());
@@ -190,13 +189,12 @@ fn prefix_discovery_waits_then_descends_and_returns_to_status(cx: &mut gpui::Tes
 #[gpui::test]
 fn prefix_hands_shell_to_buffer_picker_and_home_has_no_idle_bar(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     w.update(cx, |w, cx| w.create_buffer("notes.org".into(), None, cx));
     cx.run_until_parked();
     cx.simulate_keystrokes("ctrl-x");
     cx.executor().advance_clock(Duration::from_millis(401));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     w.update(cx, |w, _| assert!(w.prefix_hint_visible()));
     cx.simulate_keystrokes("b");
     cx.run_until_parked();
@@ -206,14 +204,14 @@ fn prefix_hands_shell_to_buffer_picker_and_home_has_no_idle_bar(cx: &mut gpui::T
     });
     cx.simulate_keystrokes("ctrl-g");
     w.update(cx, |w, cx| w.show_home_now(cx));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     assert!(cx.debug_bounds("floating-status-line").is_none());
     cx.simulate_keystrokes("ctrl-x");
     cx.executor().advance_clock(Duration::from_millis(401));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     assert!(cx.debug_bounds("prefix-hint-items").is_some());
     cx.simulate_keystrokes("ctrl-g");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     assert!(cx.debug_bounds("floating-status-line").is_none());
 }
 
@@ -223,7 +221,6 @@ fn localized_prefix_fits_narrow_windows_and_escape_preserves_fullscreen(
 ) {
     cx.update(crate::editor::init);
     cx.update(|cx| {
-        cx.set_reduce_motion(true);
         cx.intercept_keystrokes(WorkspaceWindow::intercept_fullscreen_escape)
             .detach();
     });
@@ -270,16 +267,15 @@ fn localized_prefix_fits_narrow_windows_and_escape_preserves_fullscreen(
 #[gpui::test]
 fn clicking_nested_hint_executes_the_actual_binding(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     w.update(cx, |w, cx| w.create_buffer("notes.org".into(), None, cx));
     cx.run_until_parked();
     cx.simulate_keystrokes("ctrl-c");
     cx.executor().advance_clock(Duration::from_millis(401));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let view_key = cx.debug_bounds("prefix-hint-key-v").unwrap();
     cx.simulate_click(view_key.center(), Default::default());
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let edit = cx.debug_bounds("prefix-hint-key-e").unwrap();
     let read = cx.debug_bounds("prefix-hint-key-r").unwrap();
     let split = cx.debug_bounds("prefix-hint-key-s").unwrap();

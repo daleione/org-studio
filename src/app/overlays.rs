@@ -45,7 +45,7 @@ impl gpui::Render for SpotlightDocument {
             .workspace_body(
                 workspace.clone(),
                 f32::from(window.viewport_size().width),
-                state.minimap_reveal_at(std::time::Instant::now()).0,
+                state.minimap_reveal_at(cx.background_executor().now()).0,
                 window,
                 cx,
                 if window.is_fullscreen() {

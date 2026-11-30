@@ -70,7 +70,6 @@ use quads::{
     push_tag_pill_quads,
 };
 use rows::animated_paint_lines;
-pub(super) use scroll::{scroll_is_at_end, stabilized_scroll_y};
 use state::{
     InlineImagePaint, InlineImageResizeHandlePaint, PaintRow, PaintedCaret, SourceRunButtonPaint,
 };

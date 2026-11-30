@@ -19,7 +19,6 @@ pub(crate) struct AgendaToolbarProps<'a> {
     pub(crate) window_width: f32,
     pub(crate) main_content_offset: f32,
     pub(crate) search: Option<Entity<crate::app::native_input::NativeInput>>,
-    pub(crate) motion_enabled: bool,
     /// Left inset of the titlebar row; shrinks while fullscreen hides the
     /// traffic lights, and grows again when the pointer reveals them.
     pub(crate) titlebar_inset: f32,
@@ -140,7 +139,6 @@ pub(crate) fn agenda_toolbar(props: AgendaToolbarProps<'_>) -> Div {
         window_width,
         main_content_offset,
         search,
-        motion_enabled,
         titlebar_inset,
     } = props;
     // Theme mode is process-global state; the shared toggle icon reflects it.
@@ -214,7 +212,6 @@ pub(crate) fn agenda_toolbar(props: AgendaToolbarProps<'_>) -> Div {
                     workspace.clone(),
                     state.projection,
                     date_browsing,
-                    motion_enabled,
                 ))
             },
         );
@@ -316,7 +313,6 @@ pub(crate) fn agenda_toolbar(props: AgendaToolbarProps<'_>) -> Div {
                     workspace.clone(),
                     language,
                     state.calendar_range,
-                    motion_enabled,
                 )),
         );
     }
@@ -415,7 +411,6 @@ fn calendar_range_switch(
     workspace: Entity<WorkspaceWindow>,
     language: Language,
     selected_range: CalendarRange,
-    motion_enabled: bool,
 ) -> Div {
     let item_width = match language {
         Language::Chinese => px(44.),
@@ -426,8 +421,7 @@ fn calendar_range_switch(
         CalendarRange::Week => 1,
         CalendarRange::Month => 2,
     };
-    let control = ModeSwitch::new("agenda-calendar-range-slider", selected_index, item_width)
-        .motion_enabled(motion_enabled);
+    let control = ModeSwitch::new("agenda-calendar-range-slider", selected_index, item_width);
     control
         .render(
             [
@@ -459,7 +453,6 @@ fn projection_switch(
     workspace: Entity<WorkspaceWindow>,
     projection: AgendaProjection,
     calendar: bool,
-    motion_enabled: bool,
 ) -> Div {
     let item_width = px(36.);
     let options = [
@@ -483,8 +476,7 @@ fn projection_switch(
         .iter()
         .position(|(value, _)| *value == projection)
         .unwrap_or_default();
-    let control = ModeSwitch::new("agenda-projection-slider", selected_index, item_width)
-        .motion_enabled(motion_enabled);
+    let control = ModeSwitch::new("agenda-projection-slider", selected_index, item_width);
     control.render(
         options
             .into_iter()
@@ -531,7 +523,6 @@ mod tests {
                     window_width: 250.,
                     main_content_offset: 0.,
                     search: None,
-                    motion_enabled: true,
                     titlebar_inset: crate::app::TITLEBAR_LEADING_INSET,
                 }))
             }
@@ -604,7 +595,6 @@ mod tests {
                     window_width: 1000.,
                     main_content_offset: 0.,
                     search: None,
-                    motion_enabled: true,
                     titlebar_inset: crate::app::TITLEBAR_LEADING_INSET,
                 }))
             }
@@ -636,7 +626,6 @@ mod tests {
                     window_width: 900.,
                     main_content_offset: 0.,
                     search: None,
-                    motion_enabled: true,
                     titlebar_inset: crate::app::TITLEBAR_LEADING_INSET,
                 }))
             }

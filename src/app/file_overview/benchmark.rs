@@ -958,7 +958,7 @@ async fn check_handoff_and_motion(
                 w.close_file_overview_now(window, cx);
                 crate::theme::set_theme_mode(theme);
                 w.theme_mode = theme;
-                w.invalidate_file_overview_frames();
+                w.invalidate_file_overview_frames(cx);
                 w.apply_reading_style(crate::preview::PreviewStyleId::WarmClay, cx);
                 cx.notify();
             })
@@ -1026,7 +1026,6 @@ async fn check_handoff_and_motion(
                         state.progress,
                         state.progress,
                         0.,
-                        true,
                     ));
                     cx.notify();
                 })

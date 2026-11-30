@@ -182,7 +182,7 @@ impl WorkspaceWindow {
         } else {
             None
         };
-        let transition = if !state.reduced_motion && !handoff {
+        let transition = if !handoff {
             active_frame.as_ref().map(|(_, bounds)| {
                 (
                     if entry {
@@ -199,21 +199,7 @@ impl WorkspaceWindow {
         let grid_top = grid.header * if transition.is_some() { appearance } else { 1. };
         let grid_bottom = layout::FOOTER * if transition.is_some() { appearance } else { 1. };
         let new_document = state.new_document.is_some();
-        let root_opacity = if new_document {
-            1.
-        } else if state.reduced_motion {
-            if entry {
-                p
-            } else if opening {
-                1. - p
-            } else {
-                1.
-            }
-        } else if handoff {
-            0.0
-        } else {
-            1.0
-        };
+        let root_opacity = if handoff && !new_document { 0.0 } else { 1.0 };
         let dirty = self
             .buffer_sessions()
             .filter(|s| s.read(cx).is_dirty())
@@ -421,7 +407,7 @@ impl WorkspaceWindow {
                 .into_iter()
                 .map(|bounds| (bounds, state.handoff_backdrop * (1. - p)))
                 .collect::<Vec<_>>()
-        } else if entry && state.origin_frame.is_some() && !state.reduced_motion {
+        } else if entry && state.origin_frame.is_some() {
             let mut origin = state.origin_bounds;
             origin.origin.y -= px(super::super::TITLEBAR_HEIGHT);
             let mut regions = layout::surrounding_regions(backdrop_bounds, origin)
@@ -435,9 +421,7 @@ impl WorkspaceWindow {
         } else {
             vec![(
                 backdrop_bounds,
-                if state.reduced_motion {
-                    root_opacity
-                } else if entry && state.origin_frame.is_none() {
+                if entry && state.origin_frame.is_none() {
                     p
                 } else {
                     1.
@@ -552,9 +536,7 @@ impl WorkspaceWindow {
             );
         if (handoff
             || new_document && opening
-            || (entry
-                && !state.reduced_motion
-                && !items.iter().any(|item| Some(item.id) == state.origin)))
+            || (entry && !items.iter().any(|item| Some(item.id) == state.origin)))
             && let Some((frame, bounds)) = active_frame
         {
             // Keep the frame opaque until the ready live view takes over.
@@ -569,7 +551,7 @@ impl WorkspaceWindow {
                     .h(bounds.size.height)
                     // Only the new blank page fades in over the gray plus.
                     // At full size and throughout handoff it stays opaque.
-                    .opacity(if new_document && !state.reduced_motion {
+                    .opacity(if new_document {
                         smoothstep(0., 0.16, p)
                     } else {
                         1.
@@ -577,10 +559,12 @@ impl WorkspaceWindow {
             );
         }
         if state.phase == Phase::Opening
-            && state
-                .preparation
-                .as_ref()
-                .is_some_and(|p| p.started.elapsed() > Duration::from_millis(120))
+            && state.preparation.as_ref().is_some_and(|p| {
+                cx.background_executor()
+                    .now()
+                    .saturating_duration_since(p.started)
+                    > Duration::from_millis(120)
+            })
         {
             overlay = overlay.child(
                 div()
@@ -602,8 +586,12 @@ impl WorkspaceWindow {
             let target = state.gesture.as_ref().map_or(f32::NAN, Gesture::progress);
             let velocity = state
                 .follow
-                .map(|f| f.sample(Instant::now()))
-                .or_else(|| state.motion.map(|m| m.sample(Instant::now())))
+                .map(|f| f.sample(cx.background_executor().now()))
+                .or_else(|| {
+                    state
+                        .motion
+                        .map(|m| m.sample(cx.background_executor().now()))
+                })
                 .map_or(0., |s| s.velocity);
             overlay = overlay.child(
                 canvas(

@@ -10,7 +10,6 @@ use crate::{
     search::CaseMode,
 };
 use gpui::{Context, Entity, MouseButton, Window, div, prelude::*, px, rgb};
-use std::time::Instant;
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -130,7 +129,7 @@ impl WorkspaceWindow {
         let interactive = session.is_some();
         let pane_width = width;
         let width = (width - 2. * FLOATING_STATUS_INSET).max(1.);
-        let shape = self.status.sample_shell(width, Instant::now());
+        let shape = self.status.sample_shell(width, cx);
         let rendered_width = shape.width;
         let height = shape.height;
         let inset = (pane_width - rendered_width) / 2.;
@@ -279,7 +278,7 @@ impl WorkspaceWindow {
             usize::from(s.replacement_expanded),
             px(mode_item_width),
         )
-        .motion_enabled(interactive && !cx.reduce_motion());
+        .motion_enabled(interactive);
         let modes = [
             (
                 self.language.text("search.find"),
@@ -487,7 +486,7 @@ impl WorkspaceWindow {
             .as_ref()
             .filter(|s| s.pane == pane && s.more_open)?;
         let bar_width = (width - 2. * FLOATING_STATUS_INSET).max(1.);
-        let shape = self.status.sample_shell(bar_width, Instant::now());
+        let shape = self.status.sample_shell(bar_width, cx);
         let inset = (width - shape.width) / 2.;
         let height = shape.height;
         let has_selection = s.surface == PaneSurface::Editor

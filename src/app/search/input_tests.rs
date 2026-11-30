@@ -1,3 +1,4 @@
+use crate::app::status_line::shell::finish_shell_animation;
 use crate::{
     app::{PaneSide, WorkspaceWindow, native_input::NativeInput},
     document::ByteRange,
@@ -10,21 +11,20 @@ use std::sync::Arc;
 #[gpui::test]
 fn cancelling_a_prefix_restores_search_input_and_query(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     w.update(cx, |w, cx| w.create_buffer("notes.org".into(), None, cx));
     cx.run_until_parked();
     cx.simulate_keystrokes("cmd-f");
     cx.simulate_keystrokes("a b");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let search = cx.debug_bounds("floating-status-line").unwrap();
     cx.simulate_keystrokes("ctrl-x");
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(401));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     assert!(cx.debug_bounds("prefix-hint-items").is_some());
     cx.simulate_keystrokes("ctrl-g");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     assert_eq!(cx.debug_bounds("floating-status-line").unwrap(), search);
     cx.simulate_keystrokes("c");
     w.update(cx, |w, cx| {
@@ -38,7 +38,7 @@ fn cancelling_a_prefix_restores_search_input_and_query(cx: &mut gpui::TestAppCon
     cx.simulate_keystrokes("escape ctrl-x");
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(401));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     assert!(cx.debug_bounds("prefix-hint-items").is_some());
     cx.simulate_keystrokes("cmd-f");
     cx.run_until_parked();
@@ -53,7 +53,6 @@ fn cancelling_a_prefix_restores_search_input_and_query(cx: &mut gpui::TestAppCon
 fn escape_closes_transient_inputs_before_leaving_fullscreen(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
     cx.update(|cx| {
-        cx.set_reduce_motion(true);
         cx.intercept_keystrokes(WorkspaceWindow::intercept_fullscreen_escape)
             .detach();
     });
@@ -69,9 +68,9 @@ fn escape_closes_transient_inputs_before_leaving_fullscreen(cx: &mut gpui::TestA
                 w.search_toggle_replacement(cx);
             }
         });
-        cx.run_until_parked();
+        finish_shell_animation(cx);
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        finish_shell_animation(cx);
         workspace.update(cx, |w, _| assert!(!w.search_is_open()));
         cx.update(|window, _| assert!(window.is_fullscreen()));
     }
@@ -79,21 +78,20 @@ fn escape_closes_transient_inputs_before_leaving_fullscreen(cx: &mut gpui::TestA
     workspace.update(cx, |w, cx| {
         w.open_buffer_picker(crate::app::buffers::PickerIntent::Switch, cx)
     });
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     workspace.update(cx, |w, _| assert!(w.buffers.panel.is_none()));
     cx.update(|window, _| assert!(window.is_fullscreen()));
 
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     cx.update(|window, _| assert!(!window.is_fullscreen()));
 }
 
 #[gpui::test]
 fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let session = cx.new(|_| {
         crate::document::DocumentSession::from_utf8(
             "/tmp/search-window.org".into(),
@@ -127,7 +125,7 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
     let caret = editor.read_with(cx, |e, _| e.painted_caret_bounds().unwrap());
     assert!(status.left() >= caret.left() - px(1.));
     cx.simulate_keystrokes("cmd-f");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let initial_language = workspace.update(cx, |w, _| w.language);
     for language in [
         crate::i18n::Language::English,
@@ -204,7 +202,7 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
         }
         let replace = cx.debug_bounds("search-mode-replace").unwrap();
         cx.simulate_click(replace.center(), Modifiers::default());
-        cx.run_until_parked();
+        finish_shell_animation(cx);
         workspace.update(cx, |w, cx| {
             let s = w.search.session.as_ref().unwrap();
             let input = s.replacement_input.read(cx);
@@ -215,7 +213,7 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
         });
         let find = cx.debug_bounds("search-mode-find").unwrap();
         cx.simulate_click(find.center(), Modifiers::default());
-        cx.run_until_parked();
+        finish_shell_animation(cx);
     }
     workspace.update(cx, |w, cx| {
         w.language = initial_language;
@@ -244,7 +242,7 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
     assert_eq!(f32::from(field.size.height), 30.);
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input(&"搜索内容".repeat(20));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let long_query = cx.debug_bounds("floating-status-line").unwrap();
     assert!(long_query.size.width > collapsed.size.width);
     assert!(f32::from(long_query.size.width) <= 960.);
@@ -254,7 +252,7 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
     assert!(cx.debug_bounds("search-close").unwrap().right() <= long_query.right());
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("不存在的内容");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     workspace.update(cx, |w, _| {
         assert!(w.search.session.as_ref().unwrap().failed())
     });
@@ -265,7 +263,7 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
     );
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("alpha");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let more = cx.debug_bounds("search-more").unwrap();
     cx.simulate_click(more.center(), Modifiers::default());
     cx.run_until_parked();
@@ -307,7 +305,7 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
     });
     let toggle = cx.debug_bounds("search-mode-replace").unwrap();
     cx.simulate_click(toggle.center(), Modifiers::default());
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let expanded = cx.debug_bounds("floating-status-line").unwrap();
     assert_eq!(expanded.bottom(), collapsed.bottom());
     assert_eq!(f32::from(expanded.size.height), 83.);
@@ -320,7 +318,7 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
         "selecting the active mode must not toggle it off"
     );
     cx.simulate_input(&"替换内容".repeat(20));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let long_replacement = cx.debug_bounds("floating-status-line").unwrap();
     assert!(long_replacement.size.width > expanded.size.width);
     assert_eq!(long_replacement.center(), expanded.center());
@@ -331,7 +329,7 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
     assert_eq!(query.right(), replacement.right());
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("替换内容");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let short_replacement = cx.debug_bounds("floating-status-line").unwrap();
     assert!(short_replacement.size.width <= expanded.size.width);
     assert_eq!(short_replacement.size.height, expanded.size.height);
@@ -345,12 +343,12 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
     });
     let toggle = cx.debug_bounds("search-mode-find").unwrap();
     cx.simulate_click(toggle.center(), Modifiers::default());
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     assert_eq!(cx.debug_bounds("floating-status-line").unwrap(), collapsed);
     assert!(cx.debug_bounds("document-replacement-input").is_none());
     let toggle = cx.debug_bounds("search-mode-replace").unwrap();
     cx.simulate_click(toggle.center(), Modifiers::default());
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     workspace.update(cx, |w, _| {
         assert_eq!(
             w.search.session.as_ref().unwrap().replacement.as_str(),
@@ -358,10 +356,10 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
         )
     });
     cx.simulate_keystrokes("cmd-f");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("不存在的内容");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     assert_eq!(
         cx.debug_bounds("floating-status-line").unwrap(),
         expanded,
@@ -369,7 +367,7 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
     );
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("alpha");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let viewport = cx.update(|window, _| window.viewport_size());
     let original_language = workspace.update(cx, |w, _| w.language);
     for language in [
@@ -382,7 +380,7 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
         });
         for width in [360., 500., 900.] {
             cx.simulate_resize(gpui::size(px(width), px(600.)));
-            cx.run_until_parked();
+            finish_shell_animation(cx);
             let shell = cx.debug_bounds("floating-status-line").unwrap();
             let query = cx.debug_bounds("document-search-input").unwrap();
             let replacement = cx.debug_bounds("document-replacement-input").unwrap();
@@ -433,7 +431,7 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
         );
     });
     cx.simulate_keystrokes("enter escape");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     workspace.update(cx, |w, cx| {
         assert!(!w.search_is_open());
         assert_eq!(
@@ -451,45 +449,23 @@ fn search_window_shortcuts_keep_typing_out_of_document(cx: &mut gpui::TestAppCon
         );
     });
     cx.simulate_keystrokes("cmd-f");
-    cx.run_until_parked();
-    cx.update(|_, cx| cx.set_reduce_motion(false));
+    finish_shell_animation(cx);
+
     workspace.update(cx, |w, cx| {
         w.close_search(false, cx);
-        let p = w.search.presentation.as_mut().unwrap();
-        let available = p.available_width;
-        let current = w.status.sample_shell(available, std::time::Instant::now());
-        let midway = super::geometry::ShellShape {
-            width: (480. + available) / 2.,
-            content_opacity: 0.5,
-            ..current
-        };
-        w.status
-            .set_shell_shape_for_test(midway, available, std::time::Instant::now(), false);
-        w.status.set_shell_shape_for_test(
-            super::geometry::ShellShape::status(available),
-            available,
-            std::time::Instant::now() + std::time::Duration::from_secs(60),
-            true,
-        );
     });
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(crate::app::status_line::shell::SHELL_MOTION.duration() / 2);
+    cx.update(|window, app| window.simulate_next_frame(app));
     cx.run_until_parked();
     assert!(cx.debug_bounds("search-returning-status-content").is_some());
     let returning = cx.debug_bounds("floating-status-line").unwrap();
     assert!(returning.size.width > collapsed.size.width);
     assert!(returning.size.width < status.size.width);
     assert_eq!(returning.bottom(), status.bottom());
-    workspace.update(cx, |w, cx| {
-        assert!(!w.search_is_open());
-        let p = w.search.presentation.as_mut().unwrap();
-        w.status.set_shell_shape_for_test(
-            super::geometry::ShellShape::status(p.available_width),
-            p.available_width,
-            std::time::Instant::now(),
-            false,
-        );
-        cx.notify();
-    });
-    cx.run_until_parked();
+    assert!(!workspace.read_with(cx, |w, _| w.search_is_open()));
+    finish_shell_animation(cx);
     assert!(cx.debug_bounds("search-returning-status-content").is_none());
     assert_eq!(cx.debug_bounds("floating-status-line").unwrap(), status);
 }

@@ -11,7 +11,6 @@ fn overview_exits_reveal_an_interactive_sidebar_before_the_zoom_settles(
 ) {
     cx.executor().allow_parking();
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("sample.org");
     std::fs::write(&path, "* Sample\n").unwrap();
@@ -24,7 +23,11 @@ fn overview_exits_reveal_an_interactive_sidebar_before_the_zoom_settles(
         w.toggle_sidebar(cx);
     });
     cx.run_until_parked();
-    cx.update(|_, cx| cx.set_reduce_motion(false));
+
+    cx.executor()
+        .advance_clock(crate::app::file_manager::SIDEBAR_MOTION.duration());
+    cx.update(|window, app| window.simulate_next_frame(app));
+    cx.run_until_parked();
     let document = w.read_with(cx, |w, _| w.document_session().unwrap().clone());
     let id = document.read_with(cx, |doc, _| doc.id());
     let editor = w.read_with(cx, |w, _| w.editor(PaneSide::Left).unwrap().clone());
@@ -129,7 +132,7 @@ pub(super) fn open(w: &Entity<WorkspaceWindow>, cx: &mut VisualTestContext) {
     cx.update(|window, app| {
         w.update(app, |w, cx| {
             w.open_file_overview(window, cx);
-            w.file_overview_tick(window, cx);
+            complete_motion(w, window, cx);
         })
     });
     cx.run_until_parked();
@@ -140,24 +143,32 @@ pub(super) fn complete_motion(
     window: &mut Window,
     cx: &mut Context<WorkspaceWindow>,
 ) {
-    for _ in 0..3 {
-        if let Some(state) = &mut w.file_overview.session
-            && let Some(motion) = state.motion
-        {
-            let target = motion.sample(Instant::now() + Duration::from_secs(3)).value;
-            state.motion = Some(Motion::settle(
-                Instant::now() - Duration::from_secs(3),
-                state.progress,
-                target,
-                0.,
-                false,
-            ));
-        }
-        w.file_overview_tick(window, cx);
+    let now = cx.background_executor().now();
+    w.file_overview_tick(window, cx);
+    if w.file_overview
+        .session
+        .as_ref()
+        .is_some_and(|s| s.motion.is_some() && s.preparation.is_none())
+    {
+        w.file_overview_tick_at(now + Duration::from_secs(3), window, cx);
+        cx.notify();
     }
 }
 
-pub(super) fn finish_opening(w: &Entity<WorkspaceWindow>, cx: &mut VisualTestContext) {
+fn finish_preparation(w: &Entity<WorkspaceWindow>, cx: &mut VisualTestContext) {
+    for _ in 0..8 {
+        cx.run_until_parked();
+        if w.read_with(cx, |w, _| {
+            !w.file_overview.session.as_ref().unwrap().is_preparing()
+        }) {
+            return;
+        }
+        cx.update(|window, app| window.simulate_next_frame(app));
+    }
+    panic!("overview target did not paint");
+}
+
+pub(super) fn finish_overview_exit(w: &Entity<WorkspaceWindow>, cx: &mut VisualTestContext) {
     // Paint the prepared view, finish its zoom, then let the live editor paint
     // behind the retained frame before completing handoff.
     for _ in 0..8 {
@@ -166,14 +177,17 @@ pub(super) fn finish_opening(w: &Entity<WorkspaceWindow>, cx: &mut VisualTestCon
             w.update(app, |w, cx| complete_motion(w, window, cx));
         });
         cx.run_until_parked();
+        if !w.read_with(cx, |w, _| w.file_overview_is_open()) {
+            return;
+        }
     }
-    assert!(!w.read_with(cx, |w, _| w.file_overview_is_open()));
+    let phase = w.read_with(cx, |w, _| w.file_overview.session.as_ref().unwrap().phase);
+    panic!("overview exit did not complete ({phase:?})");
 }
 
 #[gpui::test]
 fn overview_keeps_open_order_after_switching_renaming_and_filtering(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let a = draft(&w, "older-needle.org", "keep this", cx);
     let b = draft(&w, "middle.org", "keep middle", cx);
@@ -251,7 +265,7 @@ fn cached_target_uses_current_layout_and_invalidates_safely(cx: &mut gpui::TestA
             assert_ne!(frame.source.bounds.size, cached_size);
             assert_eq!(frame.source.bounds, w.overview_stage_bounds(window));
             assert_eq!(w.document_session().unwrap(), &current);
-            w.invalidate_file_overview_frames();
+            w.invalidate_file_overview_frames(cx);
             w.file_overview_tick(window, cx);
             let state = w.file_overview.session.as_ref().unwrap();
             assert!(matches!(state.phase, Phase::Rebounding | Phase::Visible));
@@ -399,11 +413,10 @@ fn cold_document_paints_a_real_frame_before_opening_or_committing(cx: &mut gpui:
             assert_eq!(state.progress, 0.);
             assert_eq!(w.document_session().unwrap(), &current);
             w.file_overview.session.as_mut().unwrap().motion = Some(Motion::settle(
-                Instant::now() - Duration::from_millis(100),
+                cx.background_executor().now() - Duration::from_millis(100),
                 0.,
                 1.,
                 0.,
-                false,
             ));
             w.cancel_file_overview(window, cx);
             let state = w.file_overview.session.as_ref().unwrap();
@@ -414,7 +427,7 @@ fn cold_document_paints_a_real_frame_before_opening_or_committing(cx: &mut gpui:
             assert!(w.overview_preparing_document().is_none());
             complete_motion(w, window, cx);
             w.select_overview_item(target.read(cx).id(), window, cx);
-            let now = Instant::now();
+            let now = cx.background_executor().now();
             let mut gesture = Gesture::new(true, now);
             gesture.update(0.3, now);
             w.file_overview
@@ -520,7 +533,7 @@ fn covered_document_stops_rendering_and_resumes_the_same_editor(cx: &mut gpui::T
         w.update(app, |w, cx| {
             w.cancel_file_overview(window, cx);
             w.file_overview.session.as_mut().unwrap().motion =
-                Some(Motion::settle(Instant::now(), 0., 0., 0., true));
+                Some(Motion::settle(cx.background_executor().now(), 0., 0., 0.));
             w.file_overview_tick(window, cx);
             let state = w.file_overview.session.as_ref().unwrap();
             assert_eq!(state.phase, Phase::Handoff);
@@ -545,8 +558,8 @@ fn covered_document_stops_rendering_and_resumes_the_same_editor(cx: &mut gpui::T
     cx.update(|window, app| {
         w.update(app, |w, cx| {
             assert!(w.file_overview.session.as_ref().unwrap().handoff_frames >= 2);
-            cx.set_reduce_motion(true);
-            w.file_overview_tick(window, cx);
+
+            complete_motion(w, window, cx);
             assert!(!w.file_overview_is_open());
         })
     });
@@ -563,7 +576,6 @@ fn covered_document_stops_rendering_and_resumes_the_same_editor(cx: &mut gpui::T
 #[gpui::test]
 fn overview_search_and_cancel_preserve_sessions_undo_and_search(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let a = draft(&w, "项目.org", "* 未保存 A", cx);
     let b = draft(&w, "notes.md", "# Unsaved B", cx);
@@ -581,7 +593,7 @@ fn overview_search_and_cancel_preserve_sessions_undo_and_search(cx: &mut gpui::T
         assert!(w.search_is_open());
     });
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    finish_overview_exit(&w, cx);
     w.update(cx, |w, cx| {
         assert!(!w.file_overview_is_open());
         assert!(w.search_is_open());
@@ -601,7 +613,6 @@ fn overview_only_lists_open_sessions_and_typing_never_edits_the_document(
     cx: &mut gpui::TestAppContext,
 ) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let doc = draft(&w, "current.org", "* Text", cx);
     w.update(cx, |w, _| {
@@ -622,21 +633,20 @@ fn overview_only_lists_open_sessions_and_typing_never_edits_the_document(
         );
     });
     cx.simulate_keystrokes("ctrl-g");
-    cx.run_until_parked();
+    finish_overview_exit(&w, cx);
     assert!(!w.read_with(cx, |w, _| w.file_overview_is_open()));
 }
 
 #[gpui::test]
 fn selecting_commits_once_and_restores_the_same_editor_entity(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let a = draft(&w, "A.org", "* A", cx);
     let editor = w.read_with(cx, |w, _| w.editor(super::super::PaneSide::Left).unwrap());
     let _b = draft(&w, "B.org", "* B", cx);
     open(&w, cx);
     cx.simulate_keystrokes("left enter");
-    cx.run_until_parked();
+    finish_overview_exit(&w, cx);
     w.update(cx, |w, cx| {
         assert!(!w.file_overview_is_open());
         assert_eq!(w.document_session().unwrap(), &a);
@@ -649,14 +659,12 @@ fn selecting_commits_once_and_restores_the_same_editor_entity(cx: &mut gpui::Tes
 #[gpui::test]
 fn cancelled_expansion_and_closed_target_cannot_activate_a_document(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let a = draft(&w, "A.org", "* A", cx);
     let b = draft(&w, "B.org", "* B", cx);
     open(&w, cx);
     cx.update(|window, app| {
         w.update(app, |w, cx| {
-            w.file_overview.session.as_mut().unwrap().reduced_motion = false;
             w.select_overview_item(a.read(cx).id(), window, cx);
             assert_eq!(w.document_session().unwrap(), &b);
             w.cancel_file_overview(window, cx);
@@ -678,13 +686,12 @@ fn cancelled_expansion_and_closed_target_cannot_activate_a_document(cx: &mut gpu
 #[gpui::test]
 fn keyboard_cancel_restores_home_and_the_tool_route(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     draft(&w, "A.org", "* A", cx);
     w.update(cx, |w, cx| w.show_home_now(cx));
     open(&w, cx);
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    finish_overview_exit(&w, cx);
     w.update(cx, |w, cx| {
         assert!(!w.file_overview_is_open());
         assert!(w.document_session().is_none());
@@ -694,7 +701,7 @@ fn keyboard_cancel_restores_home_and_the_tool_route(cx: &mut gpui::TestAppContex
     });
     open(&w, cx);
     cx.simulate_keystrokes("ctrl-g");
-    cx.run_until_parked();
+    finish_overview_exit(&w, cx);
     assert_eq!(
         w.read_with(cx, |w, _| w.content_route),
         ContentRoute::FileManager
@@ -704,7 +711,6 @@ fn keyboard_cancel_restores_home_and_the_tool_route(cx: &mut gpui::TestAppContex
 #[gpui::test]
 fn pinch_is_continuous_and_escape_preserves_the_origin(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let doc = draft(&w, "A.org", "* A", cx);
     cx.run_until_parked();
@@ -720,19 +726,44 @@ fn pinch_is_continuous_and_escape_preserves_the_origin(cx: &mut gpui::TestAppCon
             w.file_overview_pinch(&event(-0.015, TouchPhase::Started), window, cx);
             assert!(!w.file_overview_is_open());
             w.file_overview_pinch(&event(-0.08, TouchPhase::Moved), window, cx);
+            w.file_overview_tick_at(
+                cx.background_executor().now() + Duration::from_millis(16),
+                window,
+                cx,
+            );
             let state = w.file_overview.session.as_ref().unwrap();
             assert!(state.progress > 0.0 && state.progress < 1.0);
             assert!(state.motion.is_none());
             // A duplicate Started during an owned stream must not reset it.
-            let previous = state.progress;
+            let previous = state.gesture.as_ref().unwrap().progress();
             w.file_overview_pinch(&event(-0.02, TouchPhase::Started), window, cx);
-            assert!(w.file_overview.session.as_ref().unwrap().progress > previous);
+            assert!(
+                w.file_overview
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .gesture
+                    .as_ref()
+                    .unwrap()
+                    .progress()
+                    > previous
+            );
             w.overview_key_command("escape", Modifiers::default(), window, cx);
-            complete_motion(w, window, cx);
+        })
+    });
+    finish_overview_exit(&w, cx);
+    cx.update(|window, app| {
+        w.update(app, |w, cx| {
+            let event = gpui::PinchEvent {
+                position: w.overview_stage_bounds(window).center(),
+                delta: -0.4,
+                phase: TouchPhase::Moved,
+                modifiers: Modifiers::default(),
+            };
             assert!(!w.file_overview_is_open());
             assert_eq!(w.document_session().unwrap(), &doc);
             w.content_route = ContentRoute::Image;
-            w.file_overview_pinch(&event(-0.4, TouchPhase::Moved), window, cx);
+            w.file_overview_pinch(&event, window, cx);
             assert!(!w.file_overview_is_open());
             w.content_route = ContentRoute::Document;
         })
@@ -742,16 +773,14 @@ fn pinch_is_continuous_and_escape_preserves_the_origin(cx: &mut gpui::TestAppCon
 #[gpui::test]
 fn filtered_gesture_release_keeps_displayed_motion_and_raw_intent(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let doc = draft(&w, "A.org", "* A", cx);
     open(&w, cx);
     cx.update(|window, app| {
         w.update(app, |w, cx| {
             let state = w.file_overview.session.as_mut().unwrap();
-            state.reduced_motion = false;
             state.phase = Phase::Entering;
-            let now = Instant::now();
+            let now = cx.background_executor().now();
             let mut gesture = Gesture::new(false, now - Duration::from_millis(16));
             gesture.update(-0.25, now);
             assert!(gesture.commits(TouchPhase::Ended, now));
@@ -782,21 +811,26 @@ fn filtered_gesture_release_keeps_displayed_motion_and_raw_intent(cx: &mut gpui:
 #[gpui::test]
 fn new_contact_can_take_over_each_settling_direction(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let doc = draft(&w, "A.org", "* A", cx);
     open(&w, cx);
-    cx.update(|window, app| {
-        w.update(app, |w, cx| {
-            let position = w.overview_stage_bounds(window).center();
-            for phase in [
-                Phase::Entering,
-                Phase::Returning,
-                Phase::Opening,
-                Phase::Rebounding,
-            ] {
+    let position = cx.update(|window, app| w.read(app).overview_stage_bounds(window).center());
+    let event = |delta, phase| gpui::PinchEvent {
+        position,
+        delta,
+        phase,
+        modifiers: Default::default(),
+    };
+    for phase in [
+        Phase::Entering,
+        Phase::Returning,
+        Phase::Opening,
+        Phase::Rebounding,
+    ] {
+        let before = cx.update(|window, app| {
+            w.update(app, |w, cx| {
+                let now = cx.background_executor().now();
                 let state = w.file_overview.session.as_mut().unwrap();
-                state.reduced_motion = false;
                 state.phase = phase;
                 state.gesture = None;
                 state.follow = None;
@@ -804,46 +838,31 @@ fn new_contact_can_take_over_each_settling_direction(cx: &mut gpui::TestAppConte
                 state.target_frame = state.origin_frame.clone();
                 state.target_from = state.origin_card;
                 state.target_to = state.origin_bounds;
-                let motion = Motion::settle(
-                    Instant::now() - Duration::from_millis(80),
-                    0.2,
-                    1.,
-                    0.,
-                    false,
-                );
-                let before = motion.sample(Instant::now());
+                let motion = Motion::settle(now - Duration::from_millis(80), 0.2, 1., 0.);
+                let before = motion.sample(now);
                 state.progress = before.value;
                 state.motion = Some(motion);
-                let event = |delta, phase| gpui::PinchEvent {
-                    position,
-                    delta,
-                    phase,
-                    modifiers: Default::default(),
-                };
                 w.file_overview_pinch(&event(0., TouchPhase::Started), window, cx);
                 let state = w.file_overview.session.as_ref().unwrap();
                 assert!(state.motion.is_none());
-                assert!(state.follow.is_some() && state.gesture.is_some());
+                assert!(state.gesture.is_some());
                 assert!((state.progress - before.value).abs() < 0.005);
-                let grabbed = state.follow.unwrap().sample(Instant::now());
+                let grabbed = state.follow.unwrap().sample(now);
                 assert!((grabbed.velocity - before.velocity).abs() < 0.1);
+                before.value
+            })
+        });
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|window, app| {
+            w.update(app, |w, cx| {
                 let opening = matches!(phase, Phase::Opening | Phase::Rebounding);
                 w.file_overview_pinch(
                     &event(if opening { -0.08 } else { 0.08 }, TouchPhase::Moved),
                     window,
                     cx,
                 );
-                assert!(
-                    w.file_overview
-                        .session
-                        .as_ref()
-                        .unwrap()
-                        .gesture
-                        .as_ref()
-                        .unwrap()
-                        .progress()
-                        < before.value
-                );
+                let state = w.file_overview.session.as_ref().unwrap();
+                assert!(state.gesture.as_ref().unwrap().progress() < before);
                 w.file_overview_pinch(&event(0., TouchPhase::Ended), window, cx);
                 assert_eq!(
                     w.file_overview.session.as_ref().unwrap().phase,
@@ -854,23 +873,18 @@ fn new_contact_can_take_over_each_settling_direction(cx: &mut gpui::TestAppConte
                     }
                 );
                 assert_eq!(w.document_session().unwrap(), &doc);
-            }
+            })
+        });
+    }
+    cx.update(|window, app| {
+        w.update(app, |w, cx| {
             let state = w.file_overview.session.as_mut().unwrap();
             state.phase = Phase::Rebounding;
             state.target_frame = None;
             state.gesture = None;
             state.follow = None;
-            state.motion = Some(Motion::settle(Instant::now(), 0.5, 0., 0., false));
-            w.file_overview_pinch(
-                &gpui::PinchEvent {
-                    position,
-                    delta: 0.1,
-                    phase: TouchPhase::Started,
-                    modifiers: Default::default(),
-                },
-                window,
-                cx,
-            );
+            state.motion = Some(Motion::settle(cx.background_executor().now(), 0.5, 0., 0.));
+            w.file_overview_pinch(&event(0.1, TouchPhase::Started), window, cx);
             assert!(
                 w.file_overview.session.as_ref().unwrap().gesture.is_none(),
                 "an invalidated target cannot be revived by a new contact"
@@ -883,7 +897,6 @@ fn new_contact_can_take_over_each_settling_direction(cx: &mut gpui::TestAppConte
 #[gpui::test]
 fn composition_confirm_is_not_a_file_selection(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     draft(&w, "中文.org", "* A", cx);
     let b = draft(&w, "B.org", "* B", cx);
@@ -907,7 +920,6 @@ fn composition_confirm_is_not_a_file_selection(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn visible_grid_is_virtualized_and_responsive(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     for index in 0..50 {
         draft(&w, &format!("file-{index}.org"), "* text", cx);
@@ -953,7 +965,6 @@ fn visible_grid_is_virtualized_and_responsive(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn titlebar_and_card_clicks_work_and_emacs_picker_stays_available(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let a = draft(&w, "A.org", "* A", cx);
     draft(&w, "B.org", "* B", cx);
@@ -962,9 +973,11 @@ fn titlebar_and_card_clicks_work_and_emacs_picker_stays_available(cx: &mut gpui:
     cx.simulate_click(button.center(), Modifiers::default());
     cx.run_until_parked();
     assert!(w.read_with(cx, |w, _| w.file_overview_is_open()));
+    cx.update(|window, app| w.update(app, |w, cx| complete_motion(w, window, cx)));
+    cx.run_until_parked();
     let card = cx.debug_bounds("file-overview-card-0").unwrap();
     cx.simulate_click(card.center(), Modifiers::default());
-    cx.run_until_parked();
+    finish_overview_exit(&w, cx);
     assert_eq!(
         w.read_with(cx, |w, _| w.document_session().unwrap().clone()),
         a
@@ -997,18 +1010,12 @@ fn titlebar_toggle_reverses_returning_on_the_first_click(cx: &mut gpui::TestAppC
     });
     cx.run_until_parked();
     cx.simulate_click(button, Modifiers::default());
-    let (serial, query, frame) = w.update(cx, |w, _| {
+    let (serial, query, frame) = w.update(cx, |w, cx| {
         let state = w.file_overview.session.as_mut().unwrap();
         assert_eq!(state.phase, Phase::Returning);
         // Freeze an intermediate return position independently of test speed.
         state.progress = 0.4;
-        state.motion = Some(Motion::settle(
-            Instant::now() + Duration::from_secs(5),
-            0.4,
-            0.,
-            0.,
-            false,
-        ));
+        state.motion = Some(Motion::settle(cx.background_executor().now(), 0.4, 0., 0.));
         (
             w.file_overview.serial,
             state.query.clone(),
@@ -1060,7 +1067,12 @@ fn titlebar_toggle_reopens_during_return_and_selection_handoff(cx: &mut gpui::Te
             w.update(app, |w, cx| {
                 let state = w.file_overview.session.as_mut().unwrap();
                 let target = if select_other { 1. } else { 0. };
-                state.motion = Some(Motion::settle(Instant::now(), target, target, 0., true));
+                state.motion = Some(Motion::settle(
+                    cx.background_executor().now(),
+                    target,
+                    target,
+                    0.,
+                ));
                 w.file_overview_tick(window, cx);
                 let state = w.file_overview.session.as_mut().unwrap();
                 assert_eq!(state.phase, Phase::Handoff);
@@ -1069,13 +1081,8 @@ fn titlebar_toggle_reopens_during_return_and_selection_handoff(cx: &mut gpui::Te
                     // Freeze an in-progress fade after the live view is ready.
                     state.handoff_frames = 2;
                     state.progress = 0.5;
-                    state.motion = Some(Motion::settle(
-                        Instant::now() + Duration::from_secs(5),
-                        0.5,
-                        1.,
-                        0.,
-                        false,
-                    ));
+                    state.motion =
+                        Some(Motion::settle(cx.background_executor().now(), 0.5, 1., 0.));
                 }
                 state.target_frame.clone().unwrap()
             })
@@ -1148,7 +1155,7 @@ fn new_file_card_creates_a_draft_without_changing_existing_documents(
             .unwrap()
             .clone()
     });
-    finish_opening(&w, cx);
+    finish_overview_exit(&w, cx);
     w.read_with(cx, |w, cx| {
         let doc = w.document_session().unwrap().read(cx);
         assert!(doc.file_path().is_none());
@@ -1251,7 +1258,7 @@ fn overview_new_file_shortcuts_work_with_scrolling_and_search(cx: &mut gpui::Tes
             cx.run_until_parked();
         }
         cx.simulate_keystrokes(keys);
-        finish_opening(&w, cx);
+        finish_overview_exit(&w, cx);
         w.read_with(cx, |w, cx| {
             assert_eq!(w.buffer_sessions().count(), 13 + index);
             let doc = w.document_session().unwrap().read(cx);
@@ -1338,12 +1345,11 @@ fn new_draft_zoom_can_be_cancelled_without_touching_open_documents(cx: &mut gpui
 #[gpui::test]
 fn overview_draft_first_save_preserves_the_editor_content_and_undo(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     open(&w, cx);
     let card = cx.debug_bounds("file-overview-new-file").unwrap();
     cx.simulate_click(card.center(), Modifiers::default());
-    finish_opening(&w, cx);
+    finish_overview_exit(&w, cx);
     cx.simulate_input("* First draft");
     cx.run_until_parked();
     let (session, editor, selection) = w.read_with(cx, |w, cx| {
@@ -1394,7 +1400,6 @@ fn theme_toggle_keeps_the_overview_and_repaints_visible_documents(cx: &mut gpui:
     let previous = crate::theme::theme_mode();
     crate::theme::set_theme_mode(crate::theme::ThemeMode::Light);
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     w.update(cx, |w, _| w.theme_mode = crate::theme::ThemeMode::Light);
     for index in 0..8 {
@@ -1467,7 +1472,7 @@ fn theme_toggle_keeps_the_overview_and_repaints_visible_documents(cx: &mut gpui:
         }
     });
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    finish_overview_exit(&w, cx);
     assert!(!w.read_with(cx, |w, _| w.file_overview_is_open()));
     crate::theme::set_theme_mode(previous);
 }
@@ -1475,7 +1480,6 @@ fn theme_toggle_keeps_the_overview_and_repaints_visible_documents(cx: &mut gpui:
 #[gpui::test]
 fn command_palette_entry_and_cancel_restore_document_input(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let doc = draft(&w, "A.org", "* A", cx);
     cx.run_until_parked();
@@ -1489,7 +1493,7 @@ fn command_palette_entry_and_cancel_restore_document_input(cx: &mut gpui::TestAp
     cx.run_until_parked();
     assert!(w.read_with(cx, |w, _| w.file_overview_is_open()));
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    finish_overview_exit(&w, cx);
     cx.simulate_input("X");
     cx.run_until_parked();
     let text = doc.read_with(cx, |doc, _| {
@@ -1505,7 +1509,6 @@ fn cold_reading_preparation_is_cancellable_and_only_commits_when_ready(
     cx: &mut gpui::TestAppContext,
 ) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let a = draft(&w, "A.org", "* A\n\nReading content", cx);
     w.update(cx, |w, cx| w.show_reading(cx));
@@ -1534,9 +1537,7 @@ fn cold_reading_preparation_is_cancellable_and_only_commits_when_ready(
             w.select_overview_item(a.read(cx).id(), window, cx)
         });
     });
-    cx.run_until_parked();
-    cx.update(|window, app| w.update(app, |w, cx| complete_motion(w, window, cx)));
-    cx.run_until_parked();
+    finish_overview_exit(&w, cx);
     w.update(cx, |w, _| {
         assert!(!w.file_overview_is_open());
         assert_eq!(w.document_session().unwrap(), &a);
@@ -1548,7 +1549,6 @@ fn cold_reading_preparation_is_cancellable_and_only_commits_when_ready(
 #[gpui::test]
 fn stale_preparation_cannot_replace_newer_unsaved_text(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let a = draft(&w, "A.org", "* A", cx);
     w.update(cx, |w, cx| w.show_reading(cx));
@@ -1610,7 +1610,6 @@ fn stale_preparation_cannot_replace_newer_unsaved_text(cx: &mut gpui::TestAppCon
 #[gpui::test]
 fn outward_pinch_ignores_header_and_noise_and_can_be_cancelled(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let a = draft(&w, "A.org", "* A", cx);
     let b = draft(&w, "B.org", "* B", cx);
@@ -1646,7 +1645,7 @@ fn outward_pinch_ignores_header_and_noise_and_can_be_cancelled(cx: &mut gpui::Te
             let state = w.file_overview.session.as_ref().unwrap();
             assert_eq!(state.phase, Phase::Opening);
             assert_eq!(state.target, Some(a.read(cx).id()));
-            assert!(state.progress > 0.0);
+            assert!(state.gesture.as_ref().unwrap().progress() > 0.0);
             assert!(state.motion.is_none());
             assert_eq!(w.document_session().unwrap(), &b);
             w.overview_key_command("escape", Modifiers::default(), window, cx);
@@ -1686,7 +1685,7 @@ fn resized_overview_uses_current_proportions_and_refreshes_old_frames(
     open(&w, cx);
     w.update(cx, |w, cx| {
         w.file_overview.session.as_mut().unwrap().motion =
-            Some(Motion::settle(Instant::now(), 1., 1., 0., true));
+            Some(Motion::settle(cx.background_executor().now(), 1., 1., 0.));
         cx.notify();
     });
     cx.run_until_parked();
@@ -1734,7 +1733,6 @@ fn resized_overview_uses_current_proportions_and_refreshes_old_frames(
 #[gpui::test]
 fn handoff_holds_the_frame_until_the_live_target_has_painted(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let target = draft(&w, "target.org", "* Target", cx);
     draft(&w, "origin.org", "* Origin", cx);
@@ -1742,10 +1740,12 @@ fn handoff_holds_the_frame_until_the_live_target_has_painted(cx: &mut gpui::Test
     cx.update(|window, app| {
         w.update(app, |w, cx| {
             w.select_overview_item(target.read(cx).id(), window, cx);
-            cx.set_reduce_motion(false);
-            let state = w.file_overview.session.as_mut().unwrap();
-            state.motion = Some(Motion::settle(Instant::now(), 1., 1., 0., true));
-            w.file_overview_tick(window, cx);
+        });
+    });
+    finish_preparation(&w, cx);
+    cx.update(|window, app| {
+        w.update(app, |w, cx| {
+            complete_motion(w, window, cx);
             assert_eq!(w.document_session().unwrap(), &target);
             for paints in [0, 1] {
                 w.file_overview.session.as_mut().unwrap().handoff_frames = paints;
@@ -1758,8 +1758,8 @@ fn handoff_holds_the_frame_until_the_live_target_has_painted(cx: &mut gpui::Test
             w.file_overview.session.as_mut().unwrap().handoff_frames = 2;
             w.file_overview_tick(window, cx);
             assert!(w.file_overview.session.as_ref().unwrap().motion.is_some());
-            cx.set_reduce_motion(true);
-            w.file_overview_tick(window, cx);
+
+            complete_motion(w, window, cx);
             assert!(!w.file_overview_is_open());
         })
     });
@@ -1777,7 +1777,6 @@ fn handoff_holds_the_frame_until_the_live_target_has_painted(cx: &mut gpui::Test
 #[gpui::test]
 fn handoff_does_not_count_loading_placeholders_as_ready_paints(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let target = draft(&w, "target.org", "* Target", cx);
     draft(&w, "origin.org", "* Origin", cx);
@@ -1785,10 +1784,12 @@ fn handoff_does_not_count_loading_placeholders_as_ready_paints(cx: &mut gpui::Te
     cx.update(|window, app| {
         w.update(app, |w, cx| {
             w.select_overview_item(target.read(cx).id(), window, cx);
-            cx.set_reduce_motion(false);
-            w.file_overview.session.as_mut().unwrap().motion =
-                Some(Motion::settle(Instant::now(), 1., 1., 0., true));
-            w.file_overview_tick(window, cx);
+        });
+    });
+    finish_preparation(&w, cx);
+    cx.update(|window, app| {
+        w.update(app, |w, cx| {
+            complete_motion(w, window, cx);
             // Simulate a target whose real reading projection is not ready.
             w.document_workspace
                 .set_surface(PaneSide::Left, super::super::PaneSurface::Reading);
@@ -1828,7 +1829,6 @@ fn opening_files_during_overview_keeps_the_origin_and_adds_a_background_session(
     cx: &mut gpui::TestAppContext,
 ) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("added.org");
     std::fs::write(&path, "* Added").unwrap();

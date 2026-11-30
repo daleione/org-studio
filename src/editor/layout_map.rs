@@ -41,6 +41,7 @@ pub(super) struct VisibleSourceLine {
 pub(super) struct EditorLayoutMap {
     line_height: f32,
     pub(super) bottom_overlay_clearance: f32,
+    fold_viewport_end: f32,
     max_shaped_line_bytes: usize,
     tab_size: usize,
     soft_wrap: bool,
@@ -58,6 +59,7 @@ impl Default for EditorLayoutMap {
         Self {
             line_height: super::LINE_HEIGHT,
             bottom_overlay_clearance: 0.0,
+            fold_viewport_end: 0.0,
             max_shaped_line_bytes: DEFAULT_MAX_SHAPED_LINE_BYTES,
             tab_size: DEFAULT_TAB_SIZE,
             soft_wrap: true,
@@ -228,6 +230,7 @@ impl EditorLayoutMap {
             return false;
         }
         self.hidden_ranges = hidden_ranges;
+        self.fold_viewport_end = 0.0;
         // Folding changes visibility, not the measured shape of a source line. Keep the sparse
         // measurements so expanding a subtree does not briefly fall back to baseline heights.
         // `rebuild_fenwick` excludes hidden lines from the visible height index.
@@ -555,8 +558,24 @@ impl EditorLayoutMap {
         )
     }
 
+    /// A fold near EOF can remove the rows supporting the current viewport.
+    /// Keep exactly the space the anchored viewport still needs below the text.
+    pub(super) fn fit_fold_viewport(&mut self, scroll_y: f32, viewport_height: f32, text_end: f32) {
+        let viewport_end = scroll_y + viewport_height;
+        self.fold_viewport_end =
+            if scroll_y > 0.0 && viewport_end > text_end + self.bottom_overlay_clearance {
+                viewport_end
+            } else {
+                0.0
+            };
+    }
+
+    pub(super) fn scrollable_height(&self, text_end: f32) -> f32 {
+        (text_end + self.bottom_overlay_clearance).max(self.fold_viewport_end)
+    }
+
     pub(super) fn total_height(&self) -> f32 {
-        self.line_start_y(self.line_count) + self.bottom_overlay_clearance
+        self.scrollable_height(self.line_start_y(self.line_count))
     }
 
     pub(super) fn line_at_y(&self, y: f32) -> u64 {

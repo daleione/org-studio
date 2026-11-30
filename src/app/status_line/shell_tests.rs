@@ -30,10 +30,10 @@ fn live_content_resizes_immediately_while_opening_and_closing_still_animate() {
         resize: ResizePolicy::Immediate,
         ..request(ShellKind::Command, 600., 280.)
     };
-    assert!(shell.update(&[panel], start, true));
+    assert!(shell.update(&[panel], start));
     let typing = start + Duration::from_millis(80);
     let before = shell.motion.sample(1000., typing).0;
-    assert!(shell.update(&[panel], typing, true));
+    assert!(shell.update(&[panel], typing));
     assert_eq!(shell.motion.sample(1000., typing).0, before);
     let filtered = ShellRequest {
         target: ShellShape {
@@ -43,16 +43,12 @@ fn live_content_resizes_immediately_while_opening_and_closing_still_animate() {
         },
         ..panel
     };
-    assert!(!shell.update(&[filtered], typing, true));
+    assert!(!shell.update(&[filtered], typing));
     assert_eq!(shell.motion.sample(1000., typing).0, filtered.target);
     let close = typing + Duration::from_millis(30);
-    assert!(shell.update(&[returning(filtered)], close, true));
+    assert!(shell.update(&[returning(filtered)], close));
     assert_eq!(shell.motion.sample(1000., close).0, filtered.target);
-    assert!(!shell.update(
-        &[returning(filtered)],
-        close + Duration::from_millis(400),
-        true
-    ));
+    assert!(!shell.update(&[returning(filtered)], close + Duration::from_millis(400),));
     assert_eq!(shell.owner, None);
 }
 
@@ -63,11 +59,11 @@ fn interrupted_animation_keeps_all_dimensions_continuous() {
     let search = request(ShellKind::Search, 540., 92.);
     let prefix = request(ShellKind::Prefix, 740., 240.);
     let buffers = request(ShellKind::Buffers, 650., 410.);
-    assert!(shell.update(&[search], start, true));
+    assert!(shell.update(&[search], start));
     for (milliseconds, next) in [(90, prefix), (180, returning(prefix)), (230, buffers)] {
         let now = start + Duration::from_millis(milliseconds);
         let before = shell.motion.sample(1000., now).0;
-        assert!(shell.update(&[next], now, true));
+        assert!(shell.update(&[next], now));
         assert_eq!(
             shell.motion.sample(1000., now).0,
             before,
@@ -75,11 +71,11 @@ fn interrupted_animation_keeps_all_dimensions_continuous() {
         );
     }
     let settled = start + Duration::from_millis(700);
-    assert!(!shell.update(&[buffers], settled, true));
+    assert!(!shell.update(&[buffers], settled));
     assert_eq!(shell.motion.sample(1000., settled).0, buffers.target);
-    assert!(shell.update(&[returning(buffers)], settled, true));
+    assert!(shell.update(&[returning(buffers)], settled));
     let end = start + Duration::from_millis(1100);
-    assert!(!shell.update(&[returning(buffers)], end, true));
+    assert!(!shell.update(&[returning(buffers)], end));
     assert_eq!(shell.motion.sample(1000., end).0, ShellShape::status(1000.));
     assert_eq!(shell.owner, None);
 }
@@ -91,12 +87,13 @@ fn active_content_replaces_outgoing_snapshots_without_restarting_motion() {
     let search = request(ShellKind::Search, 540., 92.);
     let prefix = request(ShellKind::Prefix, 740., 240.);
     let buffers = request(ShellKind::Buffers, 650., 410.);
-    shell.update(&[prefix, search], now, false);
+    shell.update(&[prefix, search], now);
+    let now = now + SHELL_MOTION.duration();
     assert!(shell.owns(ShellKind::Prefix, PaneSide::Left));
-    shell.update(&[returning(prefix), buffers, search], now, true);
+    shell.update(&[returning(prefix), buffers, search], now);
     assert!(shell.owns(ShellKind::Buffers, PaneSide::Left));
     assert_eq!(shell.motion.sample(1000., now).0, prefix.target);
-    shell.update(&[returning(buffers), search], now, true);
+    shell.update(&[returning(buffers), search], now);
     assert!(shell.owns(ShellKind::Search, PaneSide::Left));
     assert_eq!(shell.motion.sample(1000., now).0, prefix.target);
     // An inactive pane starts at its own normal statusline, not the other pane's panel.
@@ -106,7 +103,6 @@ fn active_content_replaces_outgoing_snapshots_without_restarting_motion() {
             ..buffers
         }],
         now,
-        true,
     );
     assert!(shell.owns(ShellKind::Buffers, PaneSide::Right));
     assert_eq!(shell.motion.sample(1000., now).0, ShellShape::status(1000.));

@@ -22,6 +22,7 @@ use std::path::Path;
 
 mod blocks;
 mod decorations;
+mod folding;
 mod images;
 mod minimap;
 mod table_editing;

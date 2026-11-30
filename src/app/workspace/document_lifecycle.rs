@@ -879,11 +879,10 @@ impl WorkspaceWindow {
     }
 
     pub fn toggle_minimap(&mut self, cx: &mut Context<Self>) {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let from = self.minimap_reveal_at(now).0;
-        let animate = !cx.reduce_motion();
         self.minimap_visible = !self.minimap_visible;
-        self.minimap_visibility_animation = animate.then_some(Tween::new(
+        self.minimap_visibility_animation = Some(Tween::new(
             now,
             from,
             if self.minimap_visible { 1.0 } else { 0.0 },
@@ -892,9 +891,6 @@ impl WorkspaceWindow {
         if !self.minimap_visible {
             self.minimap_resize_preview = None;
             self.cancel_minimap_interaction(cx);
-        }
-        if !animate {
-            self.propagate_editor_minimap_settings(cx);
         }
         if self.minimap_visible {
             cx.background_spawn(async {
@@ -932,8 +928,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn minimap_toggle_finishes_immediately_when_motion_is_reduced(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| cx.set_reduce_motion(true));
+    fn minimap_toggle_starts_a_transition_to_the_hidden_state(cx: &mut gpui::TestAppContext) {
         let workspace = cx.new(|_| WorkspaceWindow::with_split_layout(false));
 
         workspace.update(cx, |workspace, cx| {
@@ -941,8 +936,11 @@ mod tests {
             workspace.minimap_visibility_animation = None;
             workspace.toggle_minimap(cx);
             assert!(!workspace.minimap_visible);
-            assert!(workspace.minimap_visibility_animation.is_none());
-            assert_eq!(workspace.minimap_reveal_at(Instant::now()), (0.0, false));
+            assert!(workspace.minimap_visibility_animation.is_some());
+            assert_eq!(
+                workspace.minimap_reveal_at(Instant::now() + MINIMAP_MOTION.duration()),
+                (0.0, false)
+            );
         });
     }
 

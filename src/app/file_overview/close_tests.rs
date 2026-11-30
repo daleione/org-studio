@@ -1,5 +1,5 @@
 use super::{
-    tests::{complete_motion, draft, finish_opening, open},
+    tests::{complete_motion, draft, finish_overview_exit, open},
     *,
 };
 use crate::{
@@ -457,7 +457,7 @@ fn pending_close_yields_to_opening_another_card_and_creating_a_draft(
     click(&w, target.read_with(cx, |doc, _| doc.id()), cx);
     let card = cx.debug_bounds("file-overview-preview-1").unwrap();
     cx.simulate_click(card.center(), Modifiers::default());
-    finish_opening(&w, cx);
+    finish_overview_exit(&w, cx);
     w.read_with(cx, |w, cx| {
         assert_eq!(w.document_session(), Some(&current));
         assert!(w.buffers.review().is_none());
@@ -466,7 +466,7 @@ fn pending_close_yields_to_opening_another_card_and_creating_a_draft(
     open_grid(&w, cx);
     click(&w, target.read_with(cx, |doc, _| doc.id()), cx);
     cx.simulate_keystrokes("cmd-n");
-    finish_opening(&w, cx);
+    finish_overview_exit(&w, cx);
     w.read_with(cx, |w, cx| {
         assert_eq!(w.buffer_sessions().count(), 3);
         assert!(w.buffers.review().is_none());

@@ -562,50 +562,7 @@ impl SemanticEditor {
             return;
         };
         self.fold_animation_revision = self.fold_animation_revision.wrapping_add(1);
-        self.apply_fold_projection(
-            super::folding::EditorFoldProjection {
-                hidden_ranges: animation.target_hidden_ranges.to_vec(),
-                marker_lines: animation.target_marker_lines.as_ref().clone(),
-            },
-            animation.anchor_line,
-            animation.anchor_viewport_y,
-        );
-    }
-
-    fn complete_fold_animation(&mut self) {
-        let Some(animation) = self.fold_animation.take() else {
-            return;
-        };
-        self.fold_animation_revision = self.fold_animation_revision.wrapping_add(1);
-        self.fold_markers = animation.target_marker_lines;
-        self.display_map
-            .set_hidden_ranges(animation.target_hidden_ranges.to_vec());
-        if let Some(viewport) = self.viewport {
-            let max_scroll =
-                (self.display_map.total_height() - f32::from(viewport.size.height)).max(0.0);
-            self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
-        }
-        self.minimap.invalidate_raster();
-        self.minimap.note_viewport_changed();
-    }
-
-    fn stabilize_fold_animation_anchor(&mut self) {
-        let Some(animation) = self.fold_animation.as_ref() else {
-            return;
-        };
-        let Some(viewport) = self.viewport else {
-            return;
-        };
-        let anchor_line = animation.anchor_line;
-        let anchor_viewport_y = animation.anchor_viewport_y;
-        self.scroll_y = fold_anchor_scroll_y(
-            self.animated_line_start_y(anchor_line),
-            self.animated_line_height_px(anchor_line),
-            anchor_viewport_y,
-            f32::from(viewport.size.height),
-            self.animated_document_height(),
-        );
-        self.minimap.note_viewport_changed();
+        self.apply_fold_projection(animation.target, animation.anchor);
     }
 
     fn animate_fold_layout(
@@ -619,7 +576,12 @@ impl SemanticEditor {
         if previous == target {
             return;
         }
-        let anchor_viewport_y = self.display_map.line_start_y(anchor_line) - self.scroll_y;
+        let anchor = FoldScrollAnchor {
+            line: anchor_line,
+            viewport_y: self.display_map.line_start_y(anchor_line) - self.scroll_y,
+        };
+        self.fold_animation_revision = self.fold_animation_revision.wrapping_add(1);
+        self.minimap.cancel_layout_preparation();
         let newly_hidden =
             super::folding::subtract_ranges(&target.hidden_ranges, &previous.hidden_ranges);
         let newly_visible =
@@ -629,36 +591,28 @@ impl SemanticEditor {
             (false, true) => (newly_hidden, true),
             (true, false) => (newly_visible, false),
             _ => {
-                self.apply_fold_projection(target, anchor_line, anchor_viewport_y);
+                self.apply_fold_projection(target, anchor);
                 cx.notify();
                 return;
             }
         };
-        if cx.reduce_motion() {
-            self.apply_fold_projection(target, anchor_line, anchor_viewport_y);
-            cx.notify();
-            return;
-        }
 
-        self.fold_animation_revision = self.fold_animation_revision.wrapping_add(1);
         let revision = self.fold_animation_revision;
+        self.fold_markers = Arc::new(target.marker_lines.clone());
         if !collapsing {
-            self.apply_fold_projection(target.clone(), anchor_line, anchor_viewport_y);
-        } else {
-            self.fold_markers = Arc::new(target.marker_lines.clone());
+            self.display_map
+                .set_hidden_ranges(target.hidden_ranges.clone());
         }
         self.fold_animation = Some(EditorFoldAnimation {
             revision,
             changed_ranges: changed_ranges.into(),
-            target_hidden_ranges: target.hidden_ranges.into(),
-            target_marker_lines: Arc::new(target.marker_lines),
+            target,
             collapsing,
-            anchor_line,
-            anchor_viewport_y,
+            anchor,
             started_at: None,
             progress: 0.0,
         });
-        self.stabilize_fold_animation_anchor();
+        self.restore_fold_scroll(anchor);
         self.minimap.invalidate_raster();
         self.schedule_fold_animation_frame(revision, window, cx);
         cx.notify();
@@ -667,20 +621,11 @@ impl SemanticEditor {
     fn apply_fold_projection(
         &mut self,
         projection: super::folding::EditorFoldProjection,
-        anchor_line: u64,
-        anchor_viewport_y: f32,
+        anchor: FoldScrollAnchor,
     ) {
         self.fold_markers = Arc::new(projection.marker_lines);
         self.display_map.set_hidden_ranges(projection.hidden_ranges);
-        if let Some(viewport) = self.viewport {
-            self.scroll_y = fold_anchor_scroll_y(
-                self.display_map.line_start_y(anchor_line),
-                self.display_map.line_height_px(anchor_line),
-                anchor_viewport_y,
-                f32::from(viewport.size.height),
-                self.display_map.total_height(),
-            );
-        }
+        self.restore_fold_scroll(anchor);
         self.minimap.invalidate_raster();
         self.minimap.note_viewport_changed();
     }
@@ -698,21 +643,24 @@ impl SemanticEditor {
             if animation.revision != revision {
                 return;
             }
+            let now = cx.background_executor().now();
             let Some(started_at) = animation.started_at else {
-                animation.started_at = Some(Instant::now());
+                animation.started_at = Some(now);
                 this.schedule_fold_animation_frame(revision, window, cx);
                 return;
             };
-            animation.progress = FOLD_MOTION.sample(started_at, Instant::now()).progress;
+            animation.progress = FOLD_MOTION.sample(started_at, now).progress;
             let complete = animation.progress >= 1.0;
-            this.stabilize_fold_animation_anchor();
+            let anchor = animation.anchor;
+            this.restore_fold_scroll(anchor);
+            this.minimap.note_viewport_changed();
             cx.notify();
             if complete {
                 cx.on_next_frame(window, move |this, _, cx| {
                     if this.fold_animation.as_ref().is_some_and(|animation| {
                         animation.revision == revision && animation.progress >= 1.0
                     }) {
-                        this.complete_fold_animation();
+                        this.finish_fold_animation();
                         cx.notify();
                     }
                 });
@@ -2248,19 +2196,6 @@ impl SemanticEditor {
     }
 }
 
-fn fold_anchor_scroll_y(
-    anchor_y: f32,
-    anchor_height: f32,
-    previous_viewport_y: f32,
-    viewport_height: f32,
-    document_height: f32,
-) -> f32 {
-    let max_anchor_viewport_y = (viewport_height - anchor_height.max(1.0)).max(0.0);
-    let anchor_viewport_y = previous_viewport_y.clamp(0.0, max_anchor_viewport_y);
-    let max_scroll = (document_height - viewport_height).max(0.0);
-    (anchor_y - anchor_viewport_y).clamp(0.0, max_scroll)
-}
-
 fn horizontal_scroll_limit(content_width: f32, available_width: f32) -> f32 {
     const CARET_PADDING: f32 = 12.0;
     (content_width + CARET_PADDING - available_width).max(0.0)
@@ -2486,7 +2421,11 @@ mod horizontal_scroll_tests {
 
     #[test]
     fn fold_anchor_stays_inside_the_viewport_when_the_document_shrinks() {
-        let scroll = fold_anchor_scroll_y(900.0, 22.0, 190.0, 200.0, 930.0);
+        let scroll = FoldScrollAnchor {
+            line: 0,
+            viewport_y: 190.0,
+        }
+        .scroll_y(900.0, 22.0, 200.0);
         assert_eq!(scroll, 722.0);
         assert_eq!(900.0 - scroll, 178.0);
     }
@@ -2764,10 +2703,6 @@ mod horizontal_scroll_tests {
         cx.run_until_parked();
 
         let root = window.entity(cx).unwrap();
-        root.update(cx, |editor, _| {
-            editor.fold_animation.as_mut().unwrap().started_at =
-                Some(Instant::now() - FOLD_MOTION.duration() / 2);
-        });
         let simulate_frame = |cx: &mut gpui::TestAppContext| {
             cx.update(|cx| {
                 cx.with_window(root.entity_id(), |window, cx| {
@@ -2778,10 +2713,7 @@ mod horizontal_scroll_tests {
         };
         assert!(simulate_frame(cx) > 0);
         cx.run_until_parked();
-        root.update(cx, |editor, _| {
-            editor.fold_animation.as_mut().unwrap().started_at =
-                Some(Instant::now() - FOLD_MOTION.duration());
-        });
+        cx.executor().advance_clock(FOLD_MOTION.duration());
         assert!(simulate_frame(cx) > 0);
         cx.run_until_parked();
         assert!(simulate_frame(cx) > 0);
@@ -2819,10 +2751,10 @@ mod horizontal_scroll_tests {
                     .as_ref()
                     .expect("Markdown heading Tab starts a fold transition");
                 assert_eq!(
-                    animation.target_hidden_ranges.as_ref(),
+                    animation.target.hidden_ranges.as_slice(),
                     std::slice::from_ref(&(1..4))
                 );
-                assert_eq!(animation.target_marker_lines.as_ref(), &HashSet::from([0]));
+                assert_eq!(animation.target.marker_lines, HashSet::from([0]));
             })
             .unwrap();
     }
@@ -2849,7 +2781,7 @@ mod horizontal_scroll_tests {
                     .as_ref()
                     .expect("source block Tab starts a fold transition");
                 assert_eq!(
-                    animation.target_hidden_ranges.as_ref(),
+                    animation.target.hidden_ranges.as_slice(),
                     std::slice::from_ref(&(1..3))
                 );
                 editor.finish_fold_animation();
@@ -3138,7 +3070,7 @@ mod horizontal_scroll_tests {
                 let next_heading_y = editor.animated_line_start_y(3);
                 let final_height = editor.animated_document_height();
                 let scroll_y = editor.scroll_y;
-                editor.complete_fold_animation();
+                editor.finish_fold_animation();
 
                 assert!((editor.display_map.line_start_y(3) - next_heading_y).abs() < 0.01);
                 assert!((editor.display_map.total_height() - final_height).abs() < 0.01);

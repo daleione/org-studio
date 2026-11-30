@@ -247,7 +247,6 @@ fn leaving_dired_for_home_cancels_pending_navigation(cx: &mut gpui::TestAppConte
 #[gpui::test]
 fn trackpad_swipes_toggle_the_sidebar_from_the_document_and_tree(cx: &mut gpui::TestAppContext) {
     let (directory, workspace, cx) = fixture(cx);
-    cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.simulate_resize(gpui::size(px(1000.), px(650.)));
     let document = workspace.read_with(cx, |workspace, _| {
         workspace.document_session().unwrap().clone()
@@ -284,7 +283,6 @@ fn trackpad_swipes_toggle_the_sidebar_from_the_document_and_tree(cx: &mut gpui::
 #[gpui::test]
 fn horizontal_document_scrolling_takes_priority_over_sidebar_swipes(cx: &mut gpui::TestAppContext) {
     let (_, workspace, cx) = fixture(cx);
-    cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.simulate_resize(gpui::size(px(1000.), px(650.)));
     let document = workspace.read_with(cx, |workspace, _| {
         workspace.document_session().unwrap().clone()
@@ -506,7 +504,6 @@ fn entering_requires_a_single_child_folder_and_disabled_toolbar_buttons_are_skip
 #[gpui::test]
 fn horizontal_tree_scrolling_takes_priority_over_sidebar_swipes(cx: &mut gpui::TestAppContext) {
     let (directory, workspace, cx) = fixture(cx);
-    cx.update(|_, cx| cx.set_reduce_motion(true));
     workspace.update(cx, |workspace, cx| {
         workspace.file_manager.sidebar_width = 200;
         cx.notify();
@@ -531,7 +528,6 @@ fn horizontal_reading_table_scrolling_takes_priority_over_sidebar_swipes(
     cx: &mut gpui::TestAppContext,
 ) {
     let (directory, workspace, cx) = fixture(cx);
-    cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.simulate_resize(gpui::size(px(1000.), px(650.)));
     let header = (0..32)
         .map(|column| format!("Column {column}"))

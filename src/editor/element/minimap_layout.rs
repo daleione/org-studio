@@ -11,7 +11,6 @@ use crate::editor::{SemanticEditor, layout_map::EditorLayoutMap, syntax};
 
 use super::blocks::editor_block_wrap_width;
 use super::rows::visible_source_lines;
-use super::scroll::{scroll_is_at_end, stabilized_scroll_y};
 use super::text::folded_display_text;
 use crate::editor::inline_image::{
     INLINE_IMAGE_VERTICAL_PADDING, image_sizing, resolved_image_size,
@@ -363,28 +362,10 @@ pub(super) fn schedule_minimap_layout_preparation(
                 // Once complete geometry exists, make it authoritative for both the Editor and
                 // its minimap. Keeping the live Editor sparse would require two scroll cameras
                 // and gives the thumb/background a different follow policy from Reading.
-                let was_at_end = editor.scroll_at_end
-                    || scroll_is_at_end(
-                        editor.scroll_y,
-                        viewport_height,
-                        editor.animated_document_height(),
-                    );
-                let anchor_line = editor.animated_line_at_y(editor.scroll_y);
-                let anchor_start = editor.animated_line_start_y(anchor_line);
-                let anchor_fraction = ((editor.scroll_y - anchor_start)
-                    / editor.animated_line_height_px(anchor_line).max(1.0))
-                .clamp(0.0, 1.0);
+                let anchor = editor.layout_scroll_anchor(viewport_height);
                 editor.display_map = layout.as_ref().clone();
                 editor.layout_reflow_pending = false;
-                let anchored = editor.animated_line_start_y(anchor_line)
-                    + anchor_fraction * editor.animated_line_height_px(anchor_line);
-                editor.scroll_y = stabilized_scroll_y(
-                    was_at_end,
-                    anchored,
-                    viewport_height,
-                    editor.animated_document_height(),
-                );
-                editor.scroll_at_end = was_at_end;
+                editor.restore_layout_scroll(anchor, viewport_height, true);
                 editor.hit_rows = Arc::from([]);
                 if std::env::var_os("ORG_STUDIO_EDITOR_MINIMAP_PERF").is_some() {
                     eprintln!(

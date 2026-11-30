@@ -339,7 +339,7 @@ impl WorkspaceWindow {
             self.request_document_focus(cx);
         }
         if let Some(presentation) = &mut self.search.presentation {
-            if !cx.reduce_motion() && presentation.available_width > 0. {
+            if presentation.available_width > 0. {
                 presentation.phase =
                     PresentationPhase::Returning(s.bar_snapshot(self.language, cx));
             } else {

@@ -1,5 +1,6 @@
 use super::picker::match_score;
 use super::*;
+use crate::app::status_line::shell::finish_shell_animation;
 use crate::document::{
     ByteRange, DocumentCommand, EditOrigin, EditTransaction, Selection, TextEdit, TextSnapshot,
 };
@@ -87,7 +88,6 @@ fn exit_review_includes_hidden_drafts_and_cancel_keeps_them(cx: &mut gpui::TestA
 #[gpui::test]
 fn cc_co_opens_the_link_under_the_caret(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let session = w.update(cx, |w, cx| {
         w.create_buffer("links.org".into(), None, cx);
@@ -123,14 +123,13 @@ fn cc_co_opens_the_link_under_the_caret(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn emacs_picker_is_stable_and_does_not_type_into_document(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     w.update(cx, |w, cx| {
         w.create_buffer("notes.org".into(), None, cx);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("ctrl-x b");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let original = cx.debug_bounds("floating-status-line").unwrap();
     w.update(cx, |w, cx| {
         assert!(matches!(w.buffers.panel, Some(Panel::Picker(_))));
@@ -165,7 +164,7 @@ fn emacs_picker_is_stable_and_does_not_type_into_document(cx: &mut gpui::TestApp
                 p.markdown = true;
             }
         });
-        cx.run_until_parked();
+        finish_shell_animation(cx);
         w.update(cx, |w, cx| {
             let Some(Panel::Picker(p)) = &w.buffers.panel else {
                 panic!("missing input");
@@ -415,7 +414,6 @@ fn keyboard_close_reviews_before_discard_and_window_close_checks_hidden_edits(
     cx: &mut gpui::TestAppContext,
 ) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     w.update(cx, |w, cx| {
         w.create_buffer("keep".into(), None, cx);
@@ -477,7 +475,6 @@ fn exiting_skips_clean_files_and_empty_drafts_but_reviews_cleared_saved_files(
     cx: &mut gpui::TestAppContext,
 ) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("notes.org");
     std::fs::write(&path, "saved text").unwrap();
@@ -535,7 +532,6 @@ fn exiting_skips_clean_files_and_empty_drafts_but_reviews_cleared_saved_files(
 #[gpui::test]
 fn an_empty_draft_with_a_pending_save_still_blocks_exit(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let directory = tempfile::tempdir().unwrap();
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let draft = w.update(cx, |w, cx| {
@@ -571,7 +567,6 @@ fn an_empty_draft_with_a_pending_save_still_blocks_exit(cx: &mut gpui::TestAppCo
 #[gpui::test]
 fn quit_review_is_compact_and_tab_cycles_only_visible_buttons(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(680.)));
     let session = w.update(cx, |w, cx| {
@@ -580,7 +575,7 @@ fn quit_review_is_compact_and_tab_cycles_only_visible_buttons(cx: &mut gpui::Tes
     });
     edit(&session, "work in progress", cx);
     w.update(cx, |w, cx| w.begin_buffer_review(ReviewKind::Quit, cx));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let shell = cx.debug_bounds("floating-status-line").unwrap();
     assert!(shell.size.height < crate::typography::ui_px(250.));
     assert!(cx.debug_bounds("buffer-review-modal").is_none());
@@ -634,7 +629,6 @@ fn quit_review_is_compact_and_tab_cycles_only_visible_buttons(cx: &mut gpui::Tes
 #[gpui::test]
 fn batch_review_choices_and_file_links_do_not_discard_edits(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(680.)));
     for index in 0..8 {
@@ -650,7 +644,7 @@ fn batch_review_choices_and_file_links_do_not_discard_edits(cx: &mut gpui::TestA
             .set_offset(gpui::point(gpui::px(0.), gpui::px(-200.)));
         w.begin_buffer_review(ReviewKind::Quit, cx);
     });
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let shell = cx.debug_bounds("floating-status-line").unwrap();
     let list = cx.debug_bounds("buffer-review-list").unwrap();
     assert!(cx.debug_bounds("buffer-review-row-0").unwrap().top() >= list.top());
@@ -678,7 +672,7 @@ fn batch_review_choices_and_file_links_do_not_discard_edits(cx: &mut gpui::TestA
     assert!(w.read_with(cx, |w, _| w.buffers.review().is_none()));
 
     w.update(cx, |w, cx| w.begin_buffer_review(ReviewKind::Quit, cx));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let target = w.read_with(cx, |w, _| w.buffers.review().unwrap().entries[1].id);
     let choice = cx.debug_bounds("buffer-review-choice-1").unwrap();
     cx.simulate_click(choice.center(), gpui::Modifiers::default());
@@ -694,7 +688,7 @@ fn batch_review_choices_and_file_links_do_not_discard_edits(cx: &mut gpui::TestA
     });
 
     w.update(cx, |w, cx| w.begin_buffer_review(ReviewKind::Quit, cx));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let target = w.read_with(cx, |w, _| w.buffers.review().unwrap().entries[2].id);
     let file = cx.debug_bounds("buffer-review-document-2").unwrap();
     cx.simulate_click(file.center(), gpui::Modifiers::default());
@@ -706,7 +700,7 @@ fn batch_review_choices_and_file_links_do_not_discard_edits(cx: &mut gpui::TestA
     });
     cx.simulate_resize(gpui::size(gpui::px(390.), gpui::px(360.)));
     w.update(cx, |w, cx| w.begin_buffer_review(ReviewKind::Quit, cx));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let shell = cx.debug_bounds("floating-status-line").unwrap();
     let list = cx.debug_bounds("buffer-review-list").unwrap();
     let button = cx.debug_bounds("buffer-review-submit").unwrap();
@@ -721,7 +715,6 @@ fn batch_review_choices_and_file_links_do_not_discard_edits(cx: &mut gpui::TestA
 fn review_morph_retains_content_until_the_status_line_returns(cx: &mut gpui::TestAppContext) {
     use crate::app::status_line::shell::{ResizePolicy, ShellKind, ShellShape};
     use std::time::Instant;
-    cx.update(|cx| cx.set_reduce_motion(false));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let session = w.update(cx, |w, cx| {
         w.create_buffer("draft.org".into(), None, cx);
@@ -736,7 +729,7 @@ fn review_morph_retains_content_until_the_status_line_returns(cx: &mut gpui::Tes
                 assert_eq!(open.kind, ShellKind::Buffers);
                 assert!(matches!(open.resize, ResizePolicy::Animated));
                 w.status_shell_tick(window, cx);
-                let opening = w.status.sample_shell(open.available, Instant::now());
+                let opening = w.status.sample_shell(open.available, cx);
                 assert!(opening.height < open.target.height);
                 assert!(opening.content_opacity < 1.);
                 w.status.set_shell_shape_for_test(
@@ -751,7 +744,7 @@ fn review_morph_retains_content_until_the_status_line_returns(cx: &mut gpui::Tes
                 let close = w.buffer_shell_request(window, cx).unwrap();
                 assert!(close.returning);
                 w.status_shell_tick(window, cx);
-                let closing = w.status.sample_shell(close.available, Instant::now());
+                let closing = w.status.sample_shell(close.available, cx);
                 assert!(closing.height > close.target.height);
                 assert!(closing.content_opacity > 0.);
                 w.status.set_shell_shape_for_test(
@@ -772,7 +765,6 @@ fn close_return_keeps_the_document_visible_after_removal(cx: &mut gpui::TestAppC
     use crate::app::status_line::shell::ShellShape;
     use std::time::{Duration, Instant};
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(false));
     let (w, view) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let current = w.update(view, |w, cx| {
         w.create_buffer("Earlier.org".into(), None, cx);
@@ -938,7 +930,6 @@ fn latest_foreground_open_wins_without_losing_previous_requests(cx: &mut gpui::T
 
 #[gpui::test]
 fn home_picker_uses_window_width_and_leaves_no_statusline(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(true));
     cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(600.)));
     w.update(cx, |w, cx| {
@@ -948,13 +939,13 @@ fn home_picker_uses_window_width_and_leaves_no_statusline(cx: &mut gpui::TestApp
     cx.run_until_parked();
     assert!(cx.debug_bounds("floating-status-line").is_none());
     w.update(cx, |w, cx| w.open_buffer_picker(PickerIntent::New, cx));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     assert_eq!(
         f32::from(cx.debug_bounds("floating-status-line").unwrap().size.width),
         560.
     );
     w.update(cx, |w, cx| w.cancel_buffer_panel(cx));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     assert!(cx.debug_bounds("floating-status-line").is_none());
 }
 
@@ -967,7 +958,6 @@ fn recent_panel_scroll_stays_inside_the_panel(cx: &mut gpui::TestAppContext) {
         touch_phase: gpui::TouchPhase::Moved,
         ..Default::default()
     };
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     cx.simulate_resize(size(px(900.), px(700.)));
     let session = w.update(cx, |w, cx| {
@@ -991,7 +981,7 @@ fn recent_panel_scroll_stays_inside_the_panel(cx: &mut gpui::TestAppContext) {
             .collect();
         w.open_buffer_picker(PickerIntent::Switch, cx);
     });
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let bounds = cx.debug_bounds("floating-status-line").unwrap();
     let center = bounds.center();
     cx.simulate_event(scroll(center, -80.));
@@ -1033,7 +1023,7 @@ fn recent_panel_scroll_stays_inside_the_panel(cx: &mut gpui::TestAppContext) {
     );
 
     w.update(cx, |w, cx| w.cancel_buffer_panel(cx));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     cx.simulate_event(scroll(center, -80.));
     cx.run_until_parked();
     assert_ne!(
@@ -1045,7 +1035,6 @@ fn recent_panel_scroll_stays_inside_the_panel(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn single_close_keyboard_cancel_and_batch_skip_keep_edits(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let session = w.update(cx, |w, cx| {
         w.create_buffer("未保存的草稿.org".into(), None, cx);
@@ -1062,7 +1051,7 @@ fn single_close_keyboard_cancel_and_batch_skip_keep_edits(cx: &mut gpui::TestApp
     assert_eq!(text(&session, cx), "keep until confirmed");
 
     w.update(cx, |w, cx| w.begin_buffer_review(ReviewKind::Save, cx));
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let skip = cx.debug_bounds("buffer-review-choice-0").unwrap().center();
     cx.simulate_click(skip, gpui::Modifiers::default());
     cx.run_until_parked();
@@ -1109,7 +1098,6 @@ fn quit_without_saving_includes_hidden_drafts_and_never_prompts(cx: &mut gpui::T
 #[gpui::test]
 fn discard_review_rejects_new_revisions_and_new_dirty_buffers(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let clean = w.update(cx, |w, cx| {
         w.create_buffer("clean".into(), None, cx);

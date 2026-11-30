@@ -49,8 +49,7 @@ impl WorkspaceWindow {
         match intent {
             UiIntent::ToggleDayGroup(date) => self.agenda.toggle_day_group(date),
             UiIntent::ToggleSidebarSection(section) => {
-                self.agenda
-                    .toggle_sidebar_section(section, Instant::now(), !cx.reduce_motion());
+                self.agenda.toggle_sidebar_section(section, Instant::now());
             }
             UiIntent::ShowSourceContextMenu(file, position) => {
                 self.agenda.state.source_context_menu =

@@ -73,12 +73,8 @@ pub(super) enum Motion {
         to: f32,
         velocity: f32,
         rate: f32,
-        immediate: bool,
     },
-    Fade {
-        tween: Tween,
-        immediate: bool,
-    },
+    Fade(Tween),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,7 +85,7 @@ pub(super) struct Sample {
 }
 
 impl Motion {
-    pub fn settle(now: Instant, from: f32, to: f32, velocity: f32, reduced: bool) -> Self {
+    pub fn settle(now: Instant, from: f32, to: f32, velocity: f32) -> Self {
         let velocity = if velocity.is_finite() { velocity } else { 0. };
         // A fast filtered release can be moving faster than the default
         // settling response. Increase damping just enough to retain its speed
@@ -102,28 +98,21 @@ impl Motion {
             to,
             velocity,
             rate,
-            immediate: reduced,
         }
     }
 
-    pub fn fade(now: Instant, reduced: bool) -> Self {
-        Self::Fade {
-            tween: Tween::new(
-                now,
-                0.,
-                1.,
-                MotionSpec::new(
-                    Duration::from_millis(if reduced { 0 } else { 120 }),
-                    Easing::EaseOutCubic,
-                ),
-            ),
-            immediate: reduced,
-        }
+    pub fn fade(now: Instant) -> Self {
+        Self::Fade(Tween::new(
+            now,
+            0.,
+            1.,
+            MotionSpec::new(Duration::from_millis(120), Easing::EaseOutCubic),
+        ))
     }
 
     pub fn sample(self, now: Instant) -> Sample {
         match self {
-            Self::Fade { tween, .. } => {
+            Self::Fade(tween) => {
                 let sample = tween.sample(now);
                 Sample {
                     value: sample.value,
@@ -137,27 +126,7 @@ impl Motion {
                 to,
                 velocity,
                 rate,
-                immediate,
-            } => {
-                if immediate {
-                    return Sample {
-                        value: to,
-                        velocity: 0.,
-                        active: false,
-                    };
-                }
-                settled_sample(started_at, from, to, velocity, rate, now)
-            }
-        }
-    }
-
-    pub fn finish_with_reduced_motion(self, now: Instant) -> Self {
-        match self {
-            Self::Settle { to, .. } => Self::settle(now, to, to, 0., true),
-            Self::Fade {
-                immediate: false, ..
-            } => Self::fade(now, true),
-            _ => self,
+            } => settled_sample(started_at, from, to, velocity, rate, now),
         }
     }
 }
@@ -266,7 +235,7 @@ mod tests {
         assert_eq!(after.velocity, before.velocity);
         assert!(after.velocity > SETTLE_FAST_RATE * (1. - after.value));
         for target in [0., 1.] {
-            let release = Motion::settle(reverse_at, after.value, target, after.velocity, false);
+            let release = Motion::settle(reverse_at, after.value, target, after.velocity);
             assert_eq!(release.sample(reverse_at).value, after.value);
             assert!((release.sample(reverse_at).velocity - after.velocity).abs() < 0.00001);
             for ms in 0..500 {
@@ -305,7 +274,7 @@ mod tests {
     #[test]
     fn grabbing_a_moving_page_preserves_position_and_velocity() {
         let now = Instant::now();
-        let moving = Motion::settle(now, 0., 1., 0., false);
+        let moving = Motion::settle(now, 0., 1., 0.);
         let contact = now + Duration::from_millis(75);
         let before = moving.sample(contact);
         let grabbed = Follow::resume(contact, before);
@@ -319,7 +288,7 @@ mod tests {
     #[test]
     fn automatic_motion_accelerates_then_decelerates_and_finishes_exactly() {
         let now = Instant::now();
-        let m = Motion::settle(now, 0., 1., 0., false);
+        let m = Motion::settle(now, 0., 1., 0.);
         assert_eq!(m.sample(now).value, 0.);
         assert_eq!(m.sample(now).velocity, 0.);
         let speeds =
@@ -333,11 +302,11 @@ mod tests {
     #[test]
     fn retargeting_preserves_position_and_velocity() {
         let now = Instant::now();
-        let release = Motion::settle(now, 0.4, 1., 2., false);
+        let release = Motion::settle(now, 0.4, 1., 2.);
         assert_eq!(release.sample(now).velocity, 2.);
         let turn = now + Duration::from_millis(40);
         let sample = release.sample(turn);
-        let reverse = Motion::settle(turn, sample.value, 0., sample.velocity, false);
+        let reverse = Motion::settle(turn, sample.value, 0., sample.velocity);
         assert_eq!(reverse.sample(turn).value, sample.value);
         assert!((reverse.sample(turn).velocity - sample.velocity).abs() < 0.00001);
         assert_eq!(reverse.sample(turn + Duration::from_secs(1)).value, 0.);
@@ -349,7 +318,7 @@ mod tests {
         for from in [0.0, 0.01, 0.4, 0.99, 1.0] {
             for to in [0.0, 1.0] {
                 for velocity in [-100., 0., 100.] {
-                    let m = Motion::settle(now, from, to, velocity, false);
+                    let m = Motion::settle(now, from, to, velocity);
                     for ms in 0..700 {
                         let value = m.sample(now + Duration::from_millis(ms)).value;
                         assert!(

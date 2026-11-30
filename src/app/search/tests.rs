@@ -58,7 +58,6 @@ fn text(d: &Entity<DocumentSession>, cx: &gpui::TestAppContext) -> String {
 fn search_exit_drops_business_state_and_reopen_keeps_the_entire_shape(
     cx: &mut gpui::TestAppContext,
 ) {
-    cx.update(|cx| cx.set_reduce_motion(false));
     let (w, _) = setup(cx, "alpha alpha");
     w.update(cx, |w, cx| {
         w.open_search(false, false, true, cx);
@@ -102,16 +101,11 @@ fn search_exit_drops_business_state_and_reopen_keeps_the_entire_shape(
         w.open_search(false, false, false, cx);
         let p = w.search.presentation.as_ref().unwrap();
         assert!(!p.returning());
-        assert_eq!(w.status.sample_shell(1200., Instant::now()), midway);
+        assert_eq!(w.status.sample_shell(1200., cx), midway);
         let s = w.search.session.as_ref().unwrap();
         assert_ne!(s.input.entity_id(), input.entity_id());
         w.search_input_changed(input.entity_id(), "stale".into(), cx);
         assert!(w.search.session.as_ref().unwrap().query.pattern.is_empty());
-    });
-    cx.update(|cx| cx.set_reduce_motion(true));
-    w.update(cx, |w, cx| {
-        w.close_search(false, cx);
-        assert!(w.search.presentation.is_none());
     });
 }
 #[gpui::test]

@@ -2,25 +2,96 @@
 
 use super::*;
 
-pub(in crate::editor) fn scroll_is_at_end(
-    scroll_y: f32,
-    viewport_height: f32,
-    document_height: f32,
-) -> bool {
-    scroll_y + viewport_height + 0.5 >= document_height
+use crate::editor::FoldScrollAnchor;
+
+impl FoldScrollAnchor {
+    pub(in crate::editor) fn scroll_y(
+        self,
+        line_y: f32,
+        line_height: f32,
+        viewport_height: f32,
+    ) -> f32 {
+        let last_visible_y = (viewport_height - line_height.max(1.0)).max(0.0);
+        (line_y - self.viewport_y.clamp(0.0, last_visible_y)).max(0.0)
+    }
 }
 
-pub(in crate::editor) fn stabilized_scroll_y(
-    was_at_end: bool,
-    anchored: f32,
-    viewport_height: f32,
-    document_height: f32,
-) -> f32 {
-    let max_scroll = (document_height - viewport_height).max(0.0);
-    if was_at_end {
-        max_scroll
-    } else {
-        anchored.clamp(0.0, max_scroll)
+pub(in crate::editor) enum LayoutScrollAnchor {
+    Fold(FoldScrollAnchor),
+    End,
+    Row { line: u64, offset: f32, height: f32 },
+}
+
+impl SemanticEditor {
+    pub(in crate::editor) fn restore_fold_scroll(&mut self, anchor: FoldScrollAnchor) {
+        if let Some(viewport) = self.viewport {
+            self.position_fold_anchor(anchor, f32::from(viewport.size.height));
+        }
+    }
+
+    fn position_fold_anchor(&mut self, anchor: FoldScrollAnchor, viewport_height: f32) {
+        self.scroll_y = anchor.scroll_y(
+            self.animated_line_start_y(anchor.line),
+            self.animated_line_height_px(anchor.line),
+            viewport_height,
+        );
+        let text_end = self.animated_line_start_y(self.display_map.line_count());
+        self.display_map
+            .fit_fold_viewport(self.scroll_y, viewport_height, text_end);
+        self.scroll_at_end = false;
+    }
+
+    pub(in crate::editor) fn layout_pins_to_end(&self, viewport_height: f32) -> bool {
+        self.fold_animation.is_none()
+            && (self.scroll_at_end
+                || self.scroll_y + viewport_height + 0.5 >= self.animated_document_height())
+    }
+
+    pub(in crate::editor) fn layout_scroll_anchor(
+        &self,
+        viewport_height: f32,
+    ) -> LayoutScrollAnchor {
+        if let Some(animation) = &self.fold_animation {
+            return LayoutScrollAnchor::Fold(animation.anchor);
+        }
+        if self.layout_pins_to_end(viewport_height) {
+            return LayoutScrollAnchor::End;
+        }
+        let line = self.animated_line_at_y(self.scroll_y);
+        LayoutScrollAnchor::Row {
+            line,
+            offset: self.scroll_y - self.animated_line_start_y(line),
+            height: self.animated_line_height_px(line).max(1.0),
+        }
+    }
+
+    pub(in crate::editor) fn restore_layout_scroll(
+        &mut self,
+        anchor: LayoutScrollAnchor,
+        viewport_height: f32,
+        rows_remeasured: bool,
+    ) {
+        let max_scroll = (self.animated_document_height() - viewport_height).max(0.0);
+        match anchor {
+            LayoutScrollAnchor::Fold(anchor) => self.position_fold_anchor(anchor, viewport_height),
+            LayoutScrollAnchor::End => {
+                self.scroll_y = max_scroll;
+                self.scroll_at_end = true;
+            }
+            LayoutScrollAnchor::Row {
+                line,
+                offset,
+                height,
+            } => {
+                let offset = if rows_remeasured {
+                    (offset / height).clamp(0.0, 1.0) * self.animated_line_height_px(line)
+                } else {
+                    offset
+                };
+                self.scroll_y = (self.animated_line_start_y(line) + offset).clamp(0.0, max_scroll);
+                self.scroll_at_end = false;
+            }
+        }
     }
 }
 
@@ -134,17 +205,7 @@ pub(super) fn publish_frame(
         }
         editor.shape_cache.extend(shaped);
         let viewport_height = f32::from(bounds.size.height);
-        let was_at_end = editor.scroll_at_end
-            || scroll_is_at_end(
-                editor.scroll_y,
-                viewport_height,
-                editor.animated_document_height(),
-            );
-        let anchor_line = editor.animated_line_at_y(editor.scroll_y);
-        let anchor_start = editor.animated_line_start_y(anchor_line);
-        let anchor_fraction = ((editor.scroll_y - anchor_start)
-            / editor.animated_line_height_px(anchor_line).max(1.0))
-        .clamp(0.0, 1.0);
+        let anchor = editor.layout_scroll_anchor(viewport_height);
         let layout_changed =
             measured_rows
                 .into_iter()
@@ -164,21 +225,9 @@ pub(super) fn publish_frame(
         if layout_changed {
             editor.minimap.note_layout_changed();
         }
-        let anchored = if layout_changed {
-            editor.animated_line_start_y(anchor_line)
-                + anchor_fraction * editor.animated_line_height_px(anchor_line)
-        } else {
-            editor.scroll_y
-        };
-        let settled_scroll_y = stabilized_scroll_y(
-            was_at_end,
-            anchored,
-            viewport_height,
-            editor.animated_document_height(),
-        );
-        let scroll_settled = (settled_scroll_y - editor.scroll_y).abs() > 0.5;
-        editor.scroll_y = settled_scroll_y;
-        editor.scroll_at_end = was_at_end;
+        let previous_scroll_y = editor.scroll_y;
+        editor.restore_layout_scroll(anchor, viewport_height, layout_changed);
+        let scroll_settled = (editor.scroll_y - previous_scroll_y).abs() > 0.5;
         let snapshot = editor.snapshot(cx);
         let pending_reveal = editor.pending_reveal_caret;
         if pending_reveal {

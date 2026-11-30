@@ -1,7 +1,4 @@
-use super::{
-    SemanticEditor,
-    element::{scroll_is_at_end, stabilized_scroll_y},
-};
+use super::SemanticEditor;
 use crate::{
     document::{DocumentSnapshot, TextSnapshot},
     plot::{PlotDemand, PlotEntry, PlotHost, PlotId, PlotPresentation, PlotStyle},
@@ -49,22 +46,9 @@ pub(super) fn prepare(
             .document
             .update(cx, |document, _| document.set_file_path(file_path));
         let viewport_height = f32::from(bounds.size.height);
-        let was_at_end = editor.scroll_at_end
-            || scroll_is_at_end(
-                editor.scroll_y,
-                viewport_height,
-                editor.animated_document_height(),
-            );
-        let anchor = editor.animated_line_at_y(editor.scroll_y);
-        let offset = editor.scroll_y - editor.animated_line_start_y(anchor);
+        let anchor = editor.layout_scroll_anchor(viewport_height);
         if editor.sync_plot_layout(snapshot, width, viewport_height, cx) {
-            editor.scroll_y = stabilized_scroll_y(
-                was_at_end,
-                editor.animated_line_start_y(anchor) + offset,
-                viewport_height,
-                editor.animated_document_height(),
-            );
-            editor.scroll_at_end = was_at_end;
+            editor.restore_layout_scroll(anchor, viewport_height, false);
             editor.minimap.cancel_layout_preparation();
             editor.minimap.note_layout_changed();
         }

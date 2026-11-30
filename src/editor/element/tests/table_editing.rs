@@ -388,7 +388,6 @@ fn narrow_tables_wrap_cells_with_shared_columns_and_source_mapping(cx: &mut gpui
     use crate::document::{ByteOffset, Selection};
     use gpui::EntityInputHandler;
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     for path in ["library.org", "library.md"] {
         let literal = if path.ends_with(".md") {
             "`plant|tree`"

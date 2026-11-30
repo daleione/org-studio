@@ -102,7 +102,6 @@ struct Session {
     viewport: Size<Pixels>,
     scale: f32,
     palette: u32,
-    reduced_motion: bool,
     preparation: Option<Preparation>,
     notice: Option<String>,
 }
@@ -150,7 +149,7 @@ impl Session {
     fn begin_gesture(&mut self, mut gesture: Gesture, now: Instant) {
         gesture.set_scale(self.gesture_scale());
         self.motion = None;
-        self.follow = (!self.reduced_motion).then(|| Follow::new(now, 0.));
+        self.follow = Some(Follow::new(now, 0.));
         self.progress = 0.;
         self.gesture = Some(gesture);
         self.update_gesture_target(now);
@@ -171,19 +170,13 @@ impl Session {
             Phase::Entering
         };
         self.progress = sample.value;
-        self.follow = (!self.reduced_motion).then(|| Follow::resume(now, sample));
+        self.follow = Some(Follow::resume(now, sample));
         self.gesture = Some(gesture);
     }
 
     fn update_gesture_target(&mut self, now: Instant) {
-        let Some(gesture) = &self.gesture else {
-            return;
-        };
-        let target = gesture.progress();
-        if let Some(follow) = &mut self.follow {
-            follow.target(now, target);
-        } else {
-            self.progress = target;
+        if let (Some(gesture), Some(follow)) = (&self.gesture, &mut self.follow) {
+            follow.target(now, gesture.progress());
         }
     }
 
@@ -210,13 +203,7 @@ impl Session {
             self.preparation = None;
         }
         self.gesture = None;
-        self.motion = Some(Motion::settle(
-            now,
-            self.progress,
-            target,
-            velocity,
-            self.reduced_motion,
-        ));
+        self.motion = Some(Motion::settle(now, self.progress, target, velocity));
     }
 }
 
@@ -249,8 +236,7 @@ impl WorkspaceWindow {
 
     pub(crate) fn file_overview_covers_document(&self) -> bool {
         self.file_overview.session.as_ref().is_some_and(|state| {
-            !state.reduced_motion
-                && state.phase != Phase::Handoff
+            state.phase != Phase::Handoff
                 && (!matches!(state.phase, Phase::Entering | Phase::Returning)
                     || state.origin_frame.is_some())
         })
@@ -299,7 +285,7 @@ impl WorkspaceWindow {
                     started: state
                         .preparation
                         .as_ref()
-                        .map_or_else(Instant::now, |p| p.started),
+                        .map_or_else(|| cx.background_executor().now(), |p| p.started),
                     step: PreparationStep::Painting(Box::new(drawing)),
                 });
                 if state.phase == Phase::Opening {
@@ -310,7 +296,7 @@ impl WorkspaceWindow {
             } else if state.phase == Phase::Opening {
                 state.notice =
                     Some("无法准备文档，请重新选择 / Could not prepare document; retry".into());
-                state.settle(Phase::Rebounding, 0., Instant::now());
+                state.settle(Phase::Rebounding, 0., cx.background_executor().now());
             }
         }
         cx.notify();
@@ -330,7 +316,7 @@ impl WorkspaceWindow {
                 } else {
                     state.notice =
                         Some("文件已变化，请重新选择 / File changed; select it again".into());
-                    state.settle(Phase::Rebounding, 0., Instant::now());
+                    state.settle(Phase::Rebounding, 0., cx.background_executor().now());
                 }
             }
             cx.notify();
@@ -368,7 +354,7 @@ impl WorkspaceWindow {
             if let Some(state) = self.file_overview.session.as_mut() {
                 state.notice =
                     Some("目标已不可选，请重新选择 / Target unavailable; select it again".into());
-                state.settle(Phase::Rebounding, 0., Instant::now());
+                state.settle(Phase::Rebounding, 0., cx.background_executor().now());
             }
             return;
         }
@@ -382,36 +368,29 @@ impl WorkspaceWindow {
                 grid.document_preview(index, state.scroll.offset().y, frame.source.bounds.size);
         }
         state.target_to = layout::contain(frame.source.bounds.size, stage);
-        let scale = state.gesture_scale();
-        if let Some(gesture) = &mut state.gesture {
-            gesture.set_scale(scale);
-        }
         state.target_frame = Some(frame);
         state.preparation = None;
         state.progress = 0.;
-        state.follow = (state.gesture.is_some() && !state.reduced_motion)
-            .then(|| Follow::new(Instant::now(), 0.));
-        if state.gesture.is_some() {
-            state.update_gesture_target(Instant::now());
+        let now = cx.background_executor().now();
+        let scale = state.gesture_scale();
+        if let Some(gesture) = &mut state.gesture {
+            gesture.set_scale(scale);
+            let mut follow = Follow::new(now, 0.);
+            follow.target(now, gesture.progress());
+            state.follow = Some(follow);
         } else {
-            state.motion = Some(Motion::settle(
-                Instant::now(),
-                0.,
-                1.,
-                0.,
-                state.reduced_motion,
-            ));
+            state.motion = Some(Motion::settle(now, 0., 1., 0.));
         }
     }
 
-    pub(crate) fn invalidate_file_overview_frames(&mut self) {
+    pub(crate) fn invalidate_file_overview_frames(&mut self, cx: &gpui::App) {
         self.file_overview.cache.clear();
         self.file_overview.presented = None;
         if let Some(state) = &mut self.file_overview.session {
             if state.phase == Phase::Opening {
                 // A resource update invalidates the transition as well as the
                 // thumbnail. Return to the grid without activating stale content.
-                state.settle(Phase::Rebounding, 0., Instant::now());
+                state.settle(Phase::Rebounding, 0., cx.background_executor().now());
             }
             state.origin_frame = None;
             state.target_frame = None;
@@ -496,7 +475,7 @@ impl WorkspaceWindow {
         let handoff_frame = match self.file_overview.session.as_mut() {
             Some(state) if state.phase == Phase::Returning => {
                 // The button reverses the current motion, including its tail.
-                state.settle(Phase::Entering, 1., Instant::now());
+                state.settle(Phase::Entering, 1., cx.background_executor().now());
                 cx.notify();
                 return;
             }
@@ -642,14 +621,13 @@ impl WorkspaceWindow {
         let scroll = ScrollHandle::default();
         let offset = grid.clamp_scroll(grid.reveal(origin_index, px(0.)));
         scroll.set_offset(point(px(0.), offset));
-        let reduced_motion = cx.reduce_motion();
         let selected = items.get(origin_index).map(|item| item.id);
         window.focus(&grid_focus, cx);
         self.file_overview.serial = self.file_overview.serial.wrapping_add(1);
         self.file_overview.session = Some(Session {
             phase: Phase::Entering,
             progress: 0.,
-            motion: Some(Motion::settle(Instant::now(), 0., 1., 0., reduced_motion)),
+            motion: Some(Motion::settle(cx.background_executor().now(), 0., 1., 0.)),
             handoff_frames: 0,
             handoff_backdrop: 1.,
             gesture: None,
@@ -679,7 +657,6 @@ impl WorkspaceWindow {
             viewport,
             scale: window.scale_factor(),
             palette: crate::theme::current_theme().background,
-            reduced_motion,
             preparation: None,
             notice: None,
         });
@@ -721,14 +698,14 @@ impl WorkspaceWindow {
         state.focus_query_pending = false;
         match state.phase {
             Phase::Opening | Phase::Rebounding => {
-                state.settle(Phase::Rebounding, 0., Instant::now());
+                state.settle(Phase::Rebounding, 0., cx.background_executor().now());
             }
             Phase::Handoff => {
                 self.close_file_overview_now(window, cx);
                 return;
             }
             _ => {
-                state.settle(Phase::Returning, 0., Instant::now());
+                state.settle(Phase::Returning, 0., cx.background_executor().now());
             }
         }
         cx.notify();
@@ -850,13 +827,7 @@ impl WorkspaceWindow {
         state.focus_query_pending = false;
         state.progress = 0.;
         state.notice = None;
-        state.motion = Some(Motion::settle(
-            Instant::now(),
-            0.,
-            1.,
-            0.,
-            state.reduced_motion,
-        ));
+        state.motion = Some(Motion::settle(cx.background_executor().now(), 0., 1., 0.));
         if let Some((path, snapshot)) = preparation_request {
             self.file_overview.serial = self.file_overview.serial.wrapping_add(1);
             let serial = self.file_overview.serial;
@@ -882,28 +853,20 @@ impl WorkspaceWindow {
                         let state = this.file_overview.session.as_mut().unwrap();
                         state.notice =
                             Some("文件已变化，请重新选择 / File changed; select it again".into());
-                        state.settle(Phase::Rebounding, 0., Instant::now());
-                    } else if !this.file_overview.session.as_ref().unwrap().reduced_motion {
-                        this.prepare_overview_document_frame(id, stage, cx);
+                        state.settle(Phase::Rebounding, 0., cx.background_executor().now());
                     } else {
-                        let state = this.file_overview.session.as_mut().unwrap();
-                        state.preparation = None;
-                        if state.gesture.is_some() {
-                            state.update_gesture_target(Instant::now());
-                        } else {
-                            state.motion = Some(Motion::settle(Instant::now(), 0., 1., 0., true));
-                        }
+                        this.prepare_overview_document_frame(id, stage, cx);
                     }
                     cx.notify();
                 });
             });
             if let Some(state) = self.file_overview.session.as_mut() {
                 state.preparation = Some(Preparation {
-                    started: Instant::now(),
+                    started: cx.background_executor().now(),
                     step: PreparationStep::Reading { _task: task },
                 });
             }
-        } else if !state.reduced_motion {
+        } else {
             self.prepare_overview_document_frame(id, stage, cx);
         }
         cx.notify();
@@ -1085,7 +1048,7 @@ impl WorkspaceWindow {
             cx.stop_propagation();
             return;
         }
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         #[cfg(feature = "visual-check")]
         self.file_overview.trace.input(event);
         if self.file_overview_is_open() {
@@ -1164,12 +1127,11 @@ impl WorkspaceWindow {
                     if let Some(state) = self.file_overview.session.as_mut()
                         && state.phase == Phase::Opening
                     {
-                        state.begin_gesture(gesture, Instant::now());
+                        state.begin_gesture(gesture, now);
                         already_integrated = true;
                     }
                 }
             }
-            let now = Instant::now();
             let Some(state) = self.file_overview.session.as_mut() else {
                 return;
             };
@@ -1229,14 +1191,17 @@ impl WorkspaceWindow {
             let gesture = self.file_overview.probe.take().unwrap();
             self.open_file_overview(window, cx);
             if let Some(state) = self.file_overview.session.as_mut() {
-                state.begin_gesture(gesture, Instant::now());
+                state.begin_gesture(gesture, now);
             }
             cx.stop_propagation();
         }
     }
 
     pub(crate) fn file_overview_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = Instant::now();
+        self.file_overview_tick_at(cx.background_executor().now(), window, cx);
+    }
+
+    fn file_overview_tick_at(&mut self, now: Instant, window: &mut Window, cx: &mut Context<Self>) {
         let palette = crate::theme::current_theme().background;
         if self
             .file_overview
@@ -1359,17 +1324,6 @@ impl WorkspaceWindow {
             }
         }
         if let Some(state) = self.file_overview.session.as_mut() {
-            let reduced = cx.reduce_motion();
-            if reduced && !state.reduced_motion {
-                state.motion = state
-                    .motion
-                    .map(|motion| motion.finish_with_reduced_motion(now));
-                state.follow = None;
-            }
-            state.reduced_motion = reduced;
-            if state.gesture.is_some() && reduced {
-                state.update_gesture_target(now);
-            }
             if state.phase == Phase::Visible
                 && state.origin.is_some_and(|id| !all_ids.contains(&id))
             {
@@ -1428,7 +1382,7 @@ impl WorkspaceWindow {
             if state
                 .preparation
                 .as_ref()
-                .is_some_and(|p| p.started.elapsed() > Duration::from_secs(1))
+                .is_some_and(|p| now.saturating_duration_since(p.started) > Duration::from_secs(1))
             {
                 if state.phase == Phase::Visible {
                     if let Some(Preparation {
@@ -1446,8 +1400,8 @@ impl WorkspaceWindow {
                 }
             }
             if state.phase == Phase::Handoff && state.motion.is_none() {
-                if state.handoff_frames >= 2 || state.reduced_motion {
-                    state.motion = Some(Motion::fade(now, state.reduced_motion));
+                if state.handoff_frames >= 2 {
+                    state.motion = Some(Motion::fade(now));
                 } else {
                     cx.on_next_frame(window, |_, _, cx| cx.notify());
                     return;
@@ -1487,9 +1441,7 @@ impl WorkspaceWindow {
                     cx.on_next_frame(window, |_, _, cx| cx.notify());
                 }
                 Phase::Returning => {
-                    if !state.reduced_motion
-                        && state.origin_frame.is_some()
-                        && state.origin_route == ContentRoute::Document
+                    if state.origin_frame.is_some() && state.origin_route == ContentRoute::Document
                     {
                         // The real body was paused during the zoom. Restore its
                         // focus and paint it behind the opaque, full-size frame

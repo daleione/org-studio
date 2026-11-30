@@ -16,7 +16,6 @@ impl super::AgendaHost {
         workspace: Entity<WorkspaceWindow>,
         viewport_width: f32,
         window: &Window,
-        motion_enabled: bool,
         titlebar_inset: f32,
     ) -> gpui::Div {
         let language = self.language;
@@ -528,7 +527,6 @@ impl super::AgendaHost {
             window_width: viewport_width,
             main_content_offset: sidebar_width + resize_handle_width,
             search: self.search_input.clone(),
-            motion_enabled,
             titlebar_inset,
         });
         let gesture_workspace = workspace.clone();
@@ -540,9 +538,7 @@ impl super::AgendaHost {
             .text_color(rgb(super::style::INK()))
             .on_scroll_wheel(move |event, _, cx| {
                 let outcome = gesture_workspace.update(cx, |this, cx| {
-                    let outcome =
-                        this.agenda
-                            .handle_sidebar_swipe(event, Instant::now(), motion_enabled);
+                    let outcome = this.agenda.handle_sidebar_swipe(event, Instant::now());
                     if outcome.visibility_changed {
                         cx.notify();
                     }

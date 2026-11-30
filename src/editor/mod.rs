@@ -490,14 +490,18 @@ pub(super) struct PlatformRange {
     pub(super) utf16: Range<usize>,
 }
 
+#[derive(Clone, Copy)]
+struct FoldScrollAnchor {
+    line: u64,
+    viewport_y: f32,
+}
+
 struct EditorFoldAnimation {
     revision: u64,
     changed_ranges: Arc<[Range<u64>]>,
-    target_hidden_ranges: Arc<[Range<u64>]>,
-    target_marker_lines: Arc<HashSet<u64>>,
+    target: folding::EditorFoldProjection,
     collapsing: bool,
-    anchor_line: u64,
-    anchor_viewport_y: f32,
+    anchor: FoldScrollAnchor,
     started_at: Option<Instant>,
     progress: f32,
 }
@@ -820,8 +824,8 @@ impl SemanticEditor {
     }
 
     pub(super) fn animated_document_height(&self) -> f32 {
-        self.animated_line_start_y(self.display_map.line_count())
-            + self.display_map.bottom_overlay_clearance
+        self.display_map
+            .scrollable_height(self.animated_line_start_y(self.display_map.line_count()))
     }
 
     #[cfg(test)]
@@ -1922,11 +1926,15 @@ mod tests {
         let mut animation = EditorFoldAnimation {
             revision: 1,
             changed_ranges: Arc::from(std::iter::once(1..3).collect::<Vec<_>>()),
-            target_hidden_ranges: Arc::from(std::iter::once(1..3).collect::<Vec<_>>()),
-            target_marker_lines: Arc::new(HashSet::from([0])),
+            target: folding::EditorFoldProjection {
+                hidden_ranges: std::iter::once(1..3).collect(),
+                marker_lines: HashSet::from([0]),
+            },
             collapsing: true,
-            anchor_line: 0,
-            anchor_viewport_y: 0.0,
+            anchor: FoldScrollAnchor {
+                line: 0,
+                viewport_y: 0.0,
+            },
             started_at: None,
             progress: 0.0,
         };

@@ -443,7 +443,8 @@ impl Render for WorkspaceWindow {
                 && self.state.ready().is_some();
         let minimap_visible = self.minimap_visible();
         let minimap_transitioning = self.minimap_visibility_animation.is_some();
-        let (minimap_reveal, minimap_animating) = self.minimap_reveal_at(Instant::now());
+        let (minimap_reveal, minimap_animating) =
+            self.minimap_reveal_at(cx.background_executor().now());
         if minimap_animating {
             window.request_animation_frame();
         } else {
@@ -797,6 +798,7 @@ impl Render for WorkspaceWindow {
                             command_window_width,
                             None,
                             entity.clone(),
+                            cx,
                         ))
                     } else {
                         view.children(self.buffer_panel(
@@ -909,7 +911,7 @@ impl WorkspaceWindow {
                         }
                         crate::document::DocumentEvent::ResourceChanged { path, .. } => {
                             gpui::ImageSource::from(path.clone()).remove_asset(cx);
-                            this.invalidate_file_overview_frames();
+                            this.invalidate_file_overview_frames(cx);
                             this.schedule_derived_resource_update(cx);
                         }
                         crate::document::DocumentEvent::Saved { .. } => {

@@ -63,12 +63,11 @@ impl StatusLineHost {
         self.shell.owns(kind, pane)
     }
 
-    pub(crate) fn sample_shell(
-        &self,
-        available: f32,
-        now: std::time::Instant,
-    ) -> shell::ShellShape {
-        self.shell.motion.sample(available, now).0
+    pub(crate) fn sample_shell(&self, available: f32, cx: &gpui::App) -> shell::ShellShape {
+        self.shell
+            .motion
+            .sample(available, cx.background_executor().now())
+            .0
     }
 
     #[cfg(test)]

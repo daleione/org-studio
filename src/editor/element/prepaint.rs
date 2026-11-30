@@ -300,12 +300,7 @@ fn plan_frame(
         (f32::from(bounds.size.width) - gutter_width - minimap_layout_width).max(1.0);
     host.update(cx, |editor, cx| {
         let viewport_height = f32::from(bounds.size.height);
-        let at_end = editor.scroll_at_end
-            || scroll_is_at_end(
-                editor.scroll_y,
-                viewport_height,
-                editor.animated_document_height(),
-            );
+        let at_end = editor.layout_pins_to_end(viewport_height);
         let width_changed =
             editor.display_map.wrap_width().to_bits() != target_wrap_width.to_bits();
         if width_changed {
@@ -324,12 +319,7 @@ fn plan_frame(
         // complete target-width layout can replace it atomically.
         editor.layout_reflow_pending
             && editor.display_map.wrap_width().to_bits() != target_wrap_width.to_bits()
-            && (editor.scroll_at_end
-                || scroll_is_at_end(
-                    editor.scroll_y,
-                    viewport_height,
-                    editor.animated_document_height(),
-                ))
+            && editor.layout_pins_to_end(viewport_height)
     };
     FramePlan {
         gutter_width,
@@ -352,27 +342,17 @@ fn reconfigure_layout(
     cx: &mut App,
 ) {
     host.update(cx, |editor, _| {
-        let was_at_end = editor.scroll_at_end
-            || scroll_is_at_end(
-                editor.scroll_y,
-                viewport_height,
-                editor.animated_document_height(),
-            );
+        let anchor = editor.layout_scroll_anchor(viewport_height);
         // Toggling the minimap changes the wrapping width. Keep the old,
         // coherent layout at the document end until the complete replacement
         // arrives, then publish the new width atomically below.
-        let anchor_line = editor.animated_line_at_y(editor.scroll_y);
-        let anchor_start = editor.animated_line_start_y(anchor_line);
-        let anchor_height = editor.animated_line_height_px(anchor_line).max(1.0);
-        let anchor_fraction = ((editor.scroll_y - anchor_start) / anchor_height).clamp(0.0, 1.0);
         let layout_reconfigured = !defer_minimap_reflow
             && editor
                 .display_map
                 .configure_for_resize(snapshot.len_lines(), target_wrap_width);
         if layout_reconfigured {
             editor.layout_reflow_pending = false;
-        }
-        if layout_reconfigured {
+            editor.minimap.invalidate_raster();
             let inline_image_lines = editor
                 .inline_image_line_dimensions
                 .borrow()
@@ -394,20 +374,7 @@ fn reconfigure_layout(
                 );
             }
         }
-        let anchored = if layout_reconfigured {
-            editor.minimap.invalidate_raster();
-            editor.animated_line_start_y(anchor_line)
-                + anchor_fraction * editor.animated_line_height_px(anchor_line)
-        } else {
-            editor.scroll_y
-        };
-        editor.scroll_y = stabilized_scroll_y(
-            was_at_end,
-            anchored,
-            viewport_height,
-            editor.animated_document_height(),
-        );
-        editor.scroll_at_end = was_at_end;
+        editor.restore_layout_scroll(anchor, viewport_height, layout_reconfigured);
     });
 }
 

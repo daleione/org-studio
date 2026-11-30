@@ -88,7 +88,7 @@ impl WorkspaceWindow {
         }
         let s = self.command_line.session.as_ref()?;
         let available = (width - 2. * status_line::FLOATING_STATUS_INSET).max(1.);
-        let shape = self.status.sample_shell(available, Instant::now());
+        let shape = self.status.sample_shell(available, cx);
         let theme = crate::theme::current_theme();
         let narrow = shape.width < 430.;
         let scroll = entity.clone();

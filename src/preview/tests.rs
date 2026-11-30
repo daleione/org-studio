@@ -3016,36 +3016,6 @@ fn animated_collapse_inserts_one_flow_shell_and_fast_reclick_finishes_it(
 }
 
 #[gpui::test]
-fn reduced_motion_applies_local_fold_without_a_delayed_projection(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| cx.set_reduce_motion(true));
-    let path = std::env::temp_dir().join(format!(
-        "org-studio-reduced-motion-fold-{}.org",
-        std::process::id()
-    ));
-    std::fs::write(&path, "* Parent\nbody\n** Child\nchild body\n").unwrap();
-    let document = super::load_document(path.clone()).unwrap();
-    let _ = std::fs::remove_file(path);
-    let app = cx.new(|_| WorkspaceWindow::with_split_layout(true));
-
-    app.update(cx, |app, cx| {
-        app.generation = 1;
-        assert!(app.apply_load_result(1, Ok(document), cx));
-        let document = ready_document(app, cx);
-        let parent = heading_id(&document, 1, 0);
-
-        toggle_panel_fold_animated(app, parent, 700.0, 790.0, None, cx);
-        assert_eq!(visible_source_lines(app, &document, cx), vec![1]);
-        assert!(
-            app.reading_panel()
-                .unwrap()
-                .read(cx)
-                .fold_animation()
-                .is_none()
-        );
-    });
-}
-
-#[gpui::test]
 fn measured_fold_travel_renders_through_real_list_animation_frames(cx: &mut gpui::TestAppContext) {
     let path = std::env::temp_dir().join(format!(
         "org-studio-rendered-fold-travel-{}.org",

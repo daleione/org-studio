@@ -1071,10 +1071,6 @@ impl ReadingPreviewPanel {
         cx: &mut Context<Self>,
     ) {
         self.text_selection = ReadingTextSelection::default();
-        if cx.reduce_motion() {
-            self.apply_fold_projection(visible_rows, fold_markers);
-            return;
-        }
         let measurement = window
             .as_deref()
             .map_or(FoldMeasurement::Estimated, FoldMeasurement::Rendered);

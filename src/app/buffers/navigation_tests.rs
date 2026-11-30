@@ -75,7 +75,6 @@ fn quick_open_heading_keyboard_cancel_and_number_pick(cx: &mut TestAppContext) {
             gpui::KeyBinding::new("cmd-]", crate::app::NavigateForward, None),
         ])
     });
-    cx.update(|cx| cx.set_reduce_motion(true));
     for (name, text) in [
         (
             "outline.org",
@@ -169,7 +168,6 @@ fn quick_open_heading_keyboard_cancel_and_number_pick(cx: &mut TestAppContext) {
 #[gpui::test]
 fn navigation_restores_scrolled_origin_across_buffers_and_maps_edits(cx: &mut TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, view) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let a = w.update(view, |w, cx| {
         w.create_buffer("journal.org".into(), None, cx);
@@ -240,7 +238,6 @@ fn navigation_reading_history_restores_active_split_pane(cx: &mut TestAppContext
             gpui::KeyBinding::new("cmd-]", crate::app::NavigateForward, None),
         ])
     });
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, view) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(true));
     let doc = w.update(view, |w, cx| {
         w.create_buffer("chapters.org".into(), None, cx);
@@ -389,7 +386,6 @@ fn quick_open_reselects_current_file_aligns_input_and_accepts_control_zero(
     cx: &mut TestAppContext,
 ) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, view) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     view.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
     let current = w.update(view, |w, cx| {
@@ -443,7 +439,6 @@ fn quick_open_command_shortcuts_override_editor_modes_only_while_open(cx: &mut T
     use crate::app::{PaneSurface, WorkspaceLayout};
     cx.update(crate::editor::init);
     cx.update(|cx| {
-        cx.set_reduce_motion(true);
         cx.bind_keys([
             gpui::KeyBinding::new("cmd-1", crate::preview::ShowEditor, None),
             gpui::KeyBinding::new("cmd-2", crate::preview::ShowReading, None),

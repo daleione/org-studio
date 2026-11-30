@@ -47,7 +47,7 @@ impl ShellHost {
         self.owner == Some(kind) && self.pane == Some(pane)
     }
 
-    pub fn update(&mut self, requests: &[ShellRequest], now: Instant, animate: bool) -> bool {
+    pub fn update(&mut self, requests: &[ShellRequest], now: Instant) -> bool {
         // Active content replaces a closing presentation. Only the previous owner may
         // continue drawing its outgoing snapshot while the shell returns to the statusline.
         let request = requests
@@ -69,18 +69,22 @@ impl ShellHost {
         }
         self.pane = Some(request.pane);
         self.owner = Some(request.kind);
-        self.motion.update(
-            request.target,
-            request.available,
-            now,
-            animate && !immediate_resize,
-        );
+        self.motion
+            .update(request.target, request.available, now, !immediate_resize);
         let active = self.motion.sample(request.available, now).1;
         if request.returning && !active {
             self.owner = None;
         }
         active
     }
+}
+
+#[cfg(test)]
+pub(crate) fn finish_shell_animation(view: &mut gpui::VisualTestContext) {
+    view.run_until_parked();
+    view.executor().advance_clock(SHELL_MOTION.duration());
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    view.run_until_parked();
 }
 
 impl WorkspaceWindow {
@@ -97,7 +101,7 @@ impl WorkspaceWindow {
         if self
             .status
             .shell
-            .update(&requests, Instant::now(), !cx.reduce_motion())
+            .update(&requests, cx.background_executor().now())
         {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }

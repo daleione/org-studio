@@ -430,7 +430,7 @@ impl WorkspaceWindow {
                 if this.content_route == ContentRoute::FileManager {
                     this.refresh_file_manager(NavigationCause::FileSystemDelta, cx);
                 }
-                this.invalidate_file_overview_frames();
+                this.invalidate_file_overview_frames(cx);
                 this.sync_document_watch(cx);
                 if reload_active {
                     this.reload_current(cx);

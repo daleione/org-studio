@@ -1104,8 +1104,14 @@ impl WorkspaceWindow {
                 )
                 .unwrap()
             } else if prefix_panel {
-                self.prefix_hint_panel(pane, status_pane_width, returning_status, entity.clone())
-                    .unwrap()
+                self.prefix_hint_panel(
+                    pane,
+                    status_pane_width,
+                    returning_status,
+                    entity.clone(),
+                    render.cx,
+                )
+                .unwrap()
             } else if buffer_panel {
                 self.buffer_panel(
                     pane,

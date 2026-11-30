@@ -47,9 +47,7 @@ impl WorkspaceWindow {
             return None;
         }
         let available = (width - 2. * crate::app::status_line::FLOATING_STATUS_INSET).max(1.);
-        let shape = self
-            .status
-            .sample_shell(available, std::time::Instant::now());
+        let shape = self.status.sample_shell(available, cx);
         let review = self
             .buffers
             .review()

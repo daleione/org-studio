@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 use gpui::{
@@ -50,7 +50,7 @@ enum DiredContextAction {
     Trash,
 }
 
-const SIDEBAR_MOTION: MotionSpec =
+pub(super) const SIDEBAR_MOTION: MotionSpec =
     MotionSpec::new(Duration::from_millis(170), Easing::EaseOutCubic);
 
 pub(crate) struct FileManagerHost {
@@ -380,21 +380,20 @@ impl WorkspaceWindow {
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.end_prefix(cx);
         self.save_file_tree_memory();
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let from = self.sidebar_reveal_at(now).0;
         self.file_manager.sidebar_visible = !self.file_manager.sidebar_visible;
         self.file_manager.sidebar_resize = None;
-        self.file_manager.sidebar_visibility_animation =
-            (!cx.reduce_motion()).then_some(Tween::new(
-                now,
-                from,
-                if self.file_manager.sidebar_visible {
-                    1.0
-                } else {
-                    0.0
-                },
-                SIDEBAR_MOTION,
-            ));
+        self.file_manager.sidebar_visibility_animation = Some(Tween::new(
+            now,
+            from,
+            if self.file_manager.sidebar_visible {
+                1.0
+            } else {
+                0.0
+            },
+            SIDEBAR_MOTION,
+        ));
         if self.file_manager.sidebar_visible {
             if self.file_manager.watch_error.is_some() {
                 self.file_manager.directory_watch = None;
@@ -580,7 +579,7 @@ impl WorkspaceWindow {
         titlebar_inset: f32,
     ) -> gpui::Div {
         let (sidebar_reveal, sidebar_animating) = if self.content_route == ContentRoute::Document {
-            self.sidebar_reveal_at(Instant::now())
+            self.sidebar_reveal_at(cx.background_executor().now())
         } else {
             (0.0, false)
         };
@@ -605,7 +604,6 @@ impl WorkspaceWindow {
                 entity.clone(),
                 viewport_width,
                 window,
-                !cx.reduce_motion(),
                 titlebar_inset,
             )),
             ContentRoute::AgendaText => div()

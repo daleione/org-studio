@@ -174,7 +174,6 @@ impl AgendaHost {
         &mut self,
         section: super::state::SidebarSection,
         now: Instant,
-        animate: bool,
     ) {
         let from = self.sidebar_section_reveal_at(section, now).0;
         self.state.toggle_sidebar_section(section);
@@ -184,19 +183,22 @@ impl AgendaHost {
             super::state::SidebarSection::Tags => self.state.tags_expanded,
             super::state::SidebarSection::Sources => self.state.sources_expanded,
         };
-        self.sidebar_section_animations[sidebar_section_index(section)] = animate.then_some(
-            Tween::new(now, from, if to { 1.0 } else { 0.0 }, FOLD_MOTION),
-        );
+        self.sidebar_section_animations[sidebar_section_index(section)] = Some(Tween::new(
+            now,
+            from,
+            if to { 1.0 } else { 0.0 },
+            FOLD_MOTION,
+        ));
     }
 
-    fn set_sidebar_visible(&mut self, visible: bool, now: Instant, animate: bool) -> bool {
+    fn set_sidebar_visible(&mut self, visible: bool, now: Instant) -> bool {
         if self.sidebar_visible == visible {
             return false;
         }
         let from = self.sidebar_reveal_at(now).0;
         self.sidebar_visible = visible;
         self.sidebar_resize = None;
-        self.sidebar_visibility_animation = animate.then_some(Tween::new(
+        self.sidebar_visibility_animation = Some(Tween::new(
             now,
             from,
             if visible { 1.0 } else { 0.0 },
@@ -209,14 +211,13 @@ impl AgendaHost {
         &mut self,
         event: &gpui::ScrollWheelEvent,
         now: Instant,
-        animate: bool,
     ) -> SidebarSwipeOutcome {
         let outcome = self.sidebar_swipe.update(event, self.sidebar_visible);
         SidebarSwipeOutcome {
             consumed: outcome.consumed,
             visibility_changed: outcome
                 .visibility
-                .is_some_and(|visible| self.set_sidebar_visible(visible, now, animate)),
+                .is_some_and(|visible| self.set_sidebar_visible(visible, now)),
         }
     }
 
@@ -631,24 +632,21 @@ mod tests {
     fn horizontal_trackpad_swipes_hide_and_show_the_sidebar_once() {
         let now = Instant::now();
         let mut host = AgendaHost::new();
-        let started =
-            host.handle_sidebar_swipe(&swipe(-10., 1., gpui::TouchPhase::Started), now, true);
+        let started = host.handle_sidebar_swipe(&swipe(-10., 1., gpui::TouchPhase::Started), now);
         assert!(started.consumed);
         assert!(!started.visibility_changed);
 
-        let hidden =
-            host.handle_sidebar_swipe(&swipe(-40., 1., gpui::TouchPhase::Moved), now, true);
+        let hidden = host.handle_sidebar_swipe(&swipe(-40., 1., gpui::TouchPhase::Moved), now);
         assert!(hidden.consumed);
         assert!(hidden.visibility_changed);
         assert!(!host.sidebar_visible);
 
-        let repeated =
-            host.handle_sidebar_swipe(&swipe(-60., 0., gpui::TouchPhase::Moved), now, true);
+        let repeated = host.handle_sidebar_swipe(&swipe(-60., 0., gpui::TouchPhase::Moved), now);
         assert!(!repeated.visibility_changed);
-        host.handle_sidebar_swipe(&swipe(0., 0., gpui::TouchPhase::Ended), now, true);
+        host.handle_sidebar_swipe(&swipe(0., 0., gpui::TouchPhase::Ended), now);
 
-        host.handle_sidebar_swipe(&swipe(10., 1., gpui::TouchPhase::Started), now, true);
-        let shown = host.handle_sidebar_swipe(&swipe(40., 1., gpui::TouchPhase::Moved), now, true);
+        host.handle_sidebar_swipe(&swipe(10., 1., gpui::TouchPhase::Started), now);
+        let shown = host.handle_sidebar_swipe(&swipe(40., 1., gpui::TouchPhase::Moved), now);
         assert!(shown.visibility_changed);
         assert!(host.sidebar_visible);
     }
@@ -657,8 +655,7 @@ mod tests {
     fn vertical_trackpad_scroll_does_not_toggle_or_get_consumed() {
         let now = Instant::now();
         let mut host = AgendaHost::new();
-        let outcome =
-            host.handle_sidebar_swipe(&swipe(-10., -40., gpui::TouchPhase::Started), now, true);
+        let outcome = host.handle_sidebar_swipe(&swipe(-10., -40., gpui::TouchPhase::Started), now);
         assert_eq!(outcome, SidebarSwipeOutcome::default());
         assert!(host.sidebar_visible);
     }
@@ -667,7 +664,7 @@ mod tests {
     fn sidebar_visibility_uses_a_smooth_bounded_animation() {
         let started_at = Instant::now();
         let mut host = AgendaHost::new();
-        assert!(host.set_sidebar_visible(false, started_at, true));
+        assert!(host.set_sidebar_visible(false, started_at));
         assert_eq!(host.sidebar_reveal_at(started_at), (1.0, true));
 
         let halfway = host
@@ -687,7 +684,7 @@ mod tests {
         let section = super::super::state::SidebarSection::SmartViews;
         assert!(host.state.smart_views_expanded);
 
-        host.toggle_sidebar_section(section, started_at, true);
+        host.toggle_sidebar_section(section, started_at);
         assert!(!host.state.smart_views_expanded);
         assert_eq!(
             host.sidebar_section_reveal_at(section, started_at),
@@ -698,7 +695,7 @@ mod tests {
         let halfway = host.sidebar_section_reveal_at(section, halfway_at).0;
         assert!(halfway > 0.0 && halfway < 1.0);
 
-        host.toggle_sidebar_section(section, halfway_at, true);
+        host.toggle_sidebar_section(section, halfway_at);
         assert!(host.state.smart_views_expanded);
         let reversed_from = host.sidebar_section_reveal_at(section, halfway_at).0;
         assert!((reversed_from - halfway).abs() < f32::EPSILON);
@@ -706,33 +703,6 @@ mod tests {
             host.sidebar_section_reveal_at(section, halfway_at + FOLD_MOTION.duration()),
             (1.0, false)
         );
-    }
-
-    #[test]
-    fn sidebar_section_animation_respects_reduced_motion() {
-        let now = Instant::now();
-        let mut host = AgendaHost::new();
-        let section = super::super::state::SidebarSection::Tags;
-
-        host.toggle_sidebar_section(section, now, false);
-
-        assert!(!host.state.tags_expanded);
-        assert_eq!(host.sidebar_section_reveal_at(section, now), (0.0, false));
-    }
-
-    #[test]
-    fn sidebar_visibility_respects_reduced_motion() {
-        let now = Instant::now();
-        let mut host = AgendaHost::new();
-
-        host.handle_sidebar_swipe(&swipe(-10., 1., gpui::TouchPhase::Started), now, false);
-        let hidden =
-            host.handle_sidebar_swipe(&swipe(-40., 1., gpui::TouchPhase::Moved), now, false);
-
-        assert!(hidden.visibility_changed);
-        assert!(!host.sidebar_visible);
-        assert!(host.sidebar_visibility_animation.is_none());
-        assert_eq!(host.sidebar_reveal_at(now), (0.0, false));
     }
 
     #[test]

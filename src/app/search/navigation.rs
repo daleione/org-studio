@@ -7,7 +7,7 @@ use crate::{
     search::Completion,
 };
 use gpui::{Context, Window};
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 
 impl WorkspaceWindow {
     pub(super) fn search_navigate(&mut self, backwards: bool, cx: &mut Context<Self>) {
@@ -175,7 +175,7 @@ impl WorkspaceWindow {
         }
         let s = self.search.session.as_mut().unwrap();
         let animating = self.search.presentation.as_ref().is_some_and(|p| {
-            let shape = self.status.sample_shell(p.available_width, Instant::now());
+            let shape = self.status.sample_shell(p.available_width, cx);
             let target = if s.mode.replacing() {
                 super::geometry::BarLayout::new(p.available_width, self.language).replacement_height
             } else {
@@ -226,9 +226,7 @@ impl WorkspaceWindow {
         let clearance = self.search.presentation.as_ref().map_or(
             ui_size(crate::app::status_line::FLOATING_STATUS_CLEARANCE),
             |p| {
-                self.status
-                    .sample_shell(p.available_width, Instant::now())
-                    .height
+                self.status.sample_shell(p.available_width, cx).height
                     + crate::app::status_line::FLOATING_STATUS_BOTTOM
                     + 12.
             },

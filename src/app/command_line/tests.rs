@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::status_line::shell::finish_shell_animation;
 use crate::{
     app::{PanePair, ReadyDocument, WorkspaceLoadState},
     document::{
@@ -90,7 +91,6 @@ fn table_command_aliases_flags_and_unavailable_exact_matches() {
 #[gpui::test]
 fn table_keyboard_edits_follow_cells_and_undo_as_one_transaction(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let original =
         "before words\n\n| Shelf | Count |\n|-------+-------|\n| Cedar | 12 |\n| Birch | 3 |\n";
@@ -204,7 +204,6 @@ fn table_command_sort_preserves_arguments_and_unavailable_commands_are_hidden(
     cx: &mut gpui::TestAppContext,
 ) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let original =
         "paragraph\n\n| Shelf | Count |\n|-------+-------|\n| Cedar | 12 |\n| Birch | 3 |\n";
@@ -307,7 +306,6 @@ fn command_line_goto_line_arguments_and_read_only_availability() {
 #[gpui::test]
 fn command_line_goto_completion_waits_for_required_argument(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let doc = w.update(cx, |w, cx| install(w, "first\nsecond\nthird\n", cx));
     cx.run_until_parked();
@@ -364,7 +362,6 @@ fn command_line_goto_completion_waits_for_required_argument(cx: &mut gpui::TestA
 #[gpui::test]
 fn command_line_goto_line_moves_caret_and_rejects_invalid_input(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let original = format!("* 中文标题\r\n{}", "内容🙂\r\n".repeat(150));
     let doc = w.update(cx, |w, cx| install(w, &original, cx));
@@ -434,7 +431,6 @@ fn command_line_goto_line_moves_caret_and_rejects_invalid_input(cx: &mut gpui::T
 #[gpui::test]
 fn command_line_goto_line_reveals_preview_in_active_pane(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(true));
     let original = (0..160)
         .map(|i| format!("* Section {i}\nBody {i}\n"))
@@ -493,7 +489,6 @@ fn command_line_goto_line_reveals_preview_in_active_pane(cx: &mut gpui::TestAppC
 #[gpui::test]
 fn command_line_digits_are_text_and_control_digits_do_not_execute(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let original = "|a|long|\n|wide|x|\n\n|second|x|\n";
     let doc = w.update(cx, |w, cx| install(w, original, cx));
@@ -519,14 +514,13 @@ fn command_line_digits_are_text_and_control_digits_do_not_execute(cx: &mut gpui:
 #[gpui::test]
 fn command_line_keyboard_focus_completion_and_search_handoff(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let doc = w.update(cx, |w, cx| install(w, "", cx));
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
     cx.run_until_parked();
     let status = cx.debug_bounds("floating-status-line").unwrap();
     cx.simulate_keystrokes("cmd-shift-p");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let expanded = cx.debug_bounds("command-line-shell").unwrap();
     assert_eq!(expanded.bottom(), status.bottom());
     assert_eq!(expanded.center().x, status.center().x);
@@ -579,7 +573,7 @@ fn command_line_keyboard_focus_completion_and_search_handoff(cx: &mut gpui::Test
         )
     });
     cx.simulate_keystrokes("ctrl-g");
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     w.update(cx, |w, cx| {
         assert!(
             !w.command_line_is_open(),
@@ -614,7 +608,6 @@ fn command_line_keyboard_focus_completion_and_search_handoff(cx: &mut gpui::Test
 #[gpui::test]
 fn command_line_align_all_is_one_undo_and_keeps_caret(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let original = "|a|中文|\n|long|b|\n\n* Folded\n|c|d|\n|e|length|\n";
     let caret = ByteOffset(original.find('文').unwrap() as u64);
@@ -677,7 +670,6 @@ fn command_line_align_all_is_one_undo_and_keeps_caret(cx: &mut gpui::TestAppCont
 #[gpui::test]
 fn command_line_invalid_flags_and_ime_never_execute(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let doc = w.update(cx, |w, cx| install(w, "|a|b|\n", cx));
     cx.run_until_parked();
@@ -889,7 +881,6 @@ fn command_line_catalog_resolves_aliases_scopes_and_availability() {
 fn close_and_quit_commands_reuse_the_status_line_review(cx: &mut gpui::TestAppContext) {
     use crate::app::buffers::ReviewKind;
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (workspace, view) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let background = workspace.update(view, |workspace, cx| {
         workspace.create_buffer("Earlier.org".into(), None, cx);
@@ -913,7 +904,7 @@ fn close_and_quit_commands_reuse_the_status_line_review(cx: &mut gpui::TestAppCo
         view.simulate_keystrokes("enter");
         // The test platform has no frame loop to apply the panel's focus request.
         view.update(|window, cx| window.simulate_next_frame(cx));
-        view.run_until_parked();
+        finish_shell_animation(view);
         workspace.read_with(view, |workspace, _| {
             assert!(!workspace.command_line_is_open());
             assert_eq!(workspace.document_session(), Some(&current));
@@ -1065,7 +1056,6 @@ fn command_line_expiry_and_outgoing_controls_cannot_execute_or_undo(cx: &mut gpu
 #[gpui::test]
 fn command_line_alignment_preserves_both_split_viewports(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(true));
     let original = (0..160)
         .map(|i| format!("* Section {i}\n|a|long value|\n|long name|x|\n\nText {i}\n\n"))
@@ -1183,7 +1173,6 @@ fn command_line_preview_mapping_respects_scroll_during_background_update(
 #[gpui::test]
 fn command_line_narrow_shell_scroll_and_noop_are_safe(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
-    cx.update(|cx| cx.set_reduce_motion(true));
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     cx.simulate_resize(gpui::size(gpui::px(390.), gpui::px(600.)));
     let doc = w.update(cx, |w, cx| install(w, &"ordinary text\n".repeat(200), cx));
@@ -1194,7 +1183,7 @@ fn command_line_narrow_shell_scroll_and_noop_are_safe(cx: &mut gpui::TestAppCont
     let anchor = editor.update(cx, |e, cx| e.top_source_anchor(&e.snapshot(cx)));
     let trigger = cx.debug_bounds("status-command").unwrap();
     cx.simulate_click(trigger.center(), Modifiers::default());
-    cx.run_until_parked();
+    finish_shell_animation(cx);
     let bounds = cx.debug_bounds("command-line-shell").unwrap();
     assert!(bounds.size.width <= gpui::px(350.));
     assert!(bounds.top() >= gpui::px(0.));
