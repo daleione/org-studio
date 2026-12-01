@@ -80,8 +80,17 @@ impl EditorLayoutMap {
         if (self.line_height - line_height).abs() < f32::EPSILON {
             return false;
         }
+        // Wrapped paragraphs keep their previous row counts as estimates until
+        // shaping at the new size publishes their actual heights.
+        let scale = line_height / self.line_height;
+        for heights in self.measured_heights.values_mut() {
+            for height in heights.iter_mut().filter(|height| **height != 0) {
+                *height = pixels_to_fixed(fixed_to_pixels(*height) * scale);
+            }
+        }
         self.line_height = line_height;
-        self.clear_layout();
+        self.measured_wrap_starts.clear();
+        self.rebuild_fenwick();
         true
     }
 

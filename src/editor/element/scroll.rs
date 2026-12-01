@@ -22,6 +22,10 @@ pub(in crate::editor) enum LayoutScrollAnchor {
     Row { line: u64, offset: f32, height: f32 },
 }
 
+pub(super) fn remeasured_row_offset(offset: f32, old_height: f32, new_height: f32) -> f32 {
+    (offset / old_height.max(1.0)).clamp(0.0, 1.0) * new_height
+}
+
 impl SemanticEditor {
     pub(in crate::editor) fn restore_fold_scroll(&mut self, anchor: FoldScrollAnchor) {
         if let Some(viewport) = self.viewport {
@@ -42,7 +46,10 @@ impl SemanticEditor {
     }
 
     pub(in crate::editor) fn layout_pins_to_end(&self, viewport_height: f32) -> bool {
-        self.fold_animation.is_none()
+        // A document that fits is at both ends. Keep the top in place when
+        // reflow makes it scrollable for the first time.
+        self.scroll_y > 0.0
+            && self.fold_animation.is_none()
             && (self.scroll_at_end
                 || self.scroll_y + viewport_height + 0.5 >= self.animated_document_height())
     }
@@ -84,7 +91,7 @@ impl SemanticEditor {
                 height,
             } => {
                 let offset = if rows_remeasured {
-                    (offset / height).clamp(0.0, 1.0) * self.animated_line_height_px(line)
+                    remeasured_row_offset(offset, height, self.animated_line_height_px(line))
                 } else {
                     offset
                 };

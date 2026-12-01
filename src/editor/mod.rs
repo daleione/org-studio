@@ -1395,25 +1395,12 @@ impl SemanticEditor {
         let viewport_height = self
             .viewport
             .map_or(0.0, |viewport| f32::from(viewport.size.height));
-        let was_at_end = self.viewport.is_some()
-            && self.scroll_y + viewport_height + 0.5 >= self.display_map.total_height();
-        let anchor_line = self.display_map.line_at_y(self.scroll_y);
-        let anchor_start = self.display_map.line_start_y(anchor_line);
-        let anchor_fraction =
-            (self.scroll_y - anchor_start) / self.display_map.line_height_px(anchor_line).max(1.0);
-
+        let anchor = self.layout_scroll_anchor(viewport_height);
+        self.minimap.cancel_layout_preparation();
         self.content_font_size = font_size;
         self.display_map
             .set_base_line_height(self.base_line_height());
-        let anchored = self.display_map.line_start_y(anchor_line)
-            + anchor_fraction.clamp(0.0, 1.0) * self.display_map.line_height_px(anchor_line);
-        let max_scroll = (self.display_map.total_height() - viewport_height).max(0.0);
-        self.scroll_y = if was_at_end {
-            max_scroll
-        } else {
-            anchored.clamp(0.0, max_scroll)
-        };
-        self.shape_cache.clear();
+        self.restore_layout_scroll(anchor, viewport_height, true);
         self.hit_rows = Arc::from([]);
         self.source_run_buttons = Arc::from([]);
         self.source_copy.buttons.clear();
@@ -2008,6 +1995,80 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[gpui::test]
+    fn repeated_font_size_changes_keep_a_wrapped_paragraph_in_view(cx: &mut gpui::TestAppContext) {
+        cx.update(init);
+        let paragraph = "A paragraph with several wrapped lines of text. ".repeat(16);
+        let source = format!("{paragraph}\n").repeat(10);
+        let session = cx.new(|_| {
+            DocumentSession::from_utf8("paragraphs.md".into(), source.into_bytes()).unwrap()
+        });
+        let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+        view.simulate_resize(gpui::size(px(540.), px(480.)));
+        view.run_until_parked();
+        editor.update(view, |editor, cx| {
+            let offset = editor
+                .snapshot(cx)
+                .line_content_range(LineIndex(4))
+                .unwrap()
+                .start;
+            editor.restore_scroll(offset, 0.25, 0., cx);
+        });
+        view.run_until_parked();
+        let anchor_line = 4;
+        for size in [16, 17, 16, 15] {
+            view.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    assert_eq!(editor.display_map.line_at_y(editor.scroll_y), anchor_line);
+                    editor.set_content_font_size(crate::typography::ContentFontSize::new(size), cx);
+                    assert_eq!(editor.display_map.line_at_y(editor.scroll_y), anchor_line, "before painting size {size}");
+                });
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let editor = editor.read(cx);
+                let row = editor.hit_rows.iter().find(|row| row.line.0 == anchor_line).unwrap();
+                let visible_offset = editor.viewport.unwrap().top() - row.visible_top;
+                let expected_offset = (row.visible_bottom - row.visible_top) * 0.25;
+                assert!((visible_offset - expected_offset).abs() <= px(1.),
+                    "first frame at size {size}: offset {visible_offset:?}, expected {expected_offset:?}");
+            });
+            view.run_until_parked();
+            editor.read_with(view, |editor, _| {
+                assert_eq!(
+                    editor.display_map.line_at_y(editor.scroll_y),
+                    anchor_line,
+                    "after painting size {size}"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn font_size_keeps_the_top_when_a_fitting_document_starts_to_scroll(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(init);
+        let session = cx.new(|_| {
+            DocumentSession::from_utf8("notes.md".into(), "word\n".repeat(12).into_bytes()).unwrap()
+        });
+        let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+        view.simulate_resize(gpui::size(px(640.), px(320.)));
+        view.run_until_parked();
+        editor.update(view, |editor, cx| {
+            assert!(
+                editor.animated_document_height() < f32::from(editor.viewport.unwrap().size.height)
+            );
+            editor.set_content_font_size(crate::typography::ContentFontSize::new(24), cx);
+        });
+        view.run_until_parked();
+        editor.read_with(view, |editor, _| {
+            assert!(
+                editor.animated_document_height() > f32::from(editor.viewport.unwrap().size.height)
+            );
+            assert_eq!(editor.scroll_y, 0.);
+        });
     }
 
     #[gpui::test]

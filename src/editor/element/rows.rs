@@ -423,6 +423,24 @@ impl RowShaping<'_> {
         } else {
             self.next_y
         };
+        // The first visible paragraph can gain or lose a wrap. Use its measured
+        // height for this paint as well as for the scroll position committed after it.
+        if self.rows.is_empty() && !self.fold_animation_active && self.scroll_y > block_top_y {
+            let old_height = self.editor.display_map.line_height_px(line_number);
+            let new_height = total_height + trailing_height;
+            if (new_height - old_height).abs() > 0.01
+                && !self
+                    .editor
+                    .layout_pins_to_end(f32::from(self.bounds.size.height))
+            {
+                self.scroll_y = block_top_y
+                    + super::scroll::remeasured_row_offset(
+                        self.scroll_y - block_top_y,
+                        old_height,
+                        new_height,
+                    );
+            }
+        }
         let block_top = self.bounds.top() + px(block_top_y - self.scroll_y);
         let origin_y = block_top + px(metrics.before);
         let animated_height = total_height * line_animation_scale;
