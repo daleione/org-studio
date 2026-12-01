@@ -281,6 +281,74 @@ fn trackpad_swipes_toggle_the_sidebar_from_the_document_and_tree(cx: &mut gpui::
 }
 
 #[gpui::test]
+fn sidebar_swipes_preserve_editor_and_reading_scroll_positions(cx: &mut gpui::TestAppContext) {
+    let (directory, workspace, cx) = fixture(cx);
+    cx.simulate_resize(gpui::size(px(1000.), px(650.)));
+    let path = directory.path().join("sections.org");
+    let source = (0..150)
+        .map(|i| format!("* Section {i}\nParagraph.\n"))
+        .collect::<String>();
+    std::fs::write(&path, source).unwrap();
+    let loaded = crate::preview::load_document(path).unwrap();
+    workspace.update(cx, |workspace, cx| {
+        workspace.minimap_visible = false;
+        workspace.show_reading(cx);
+        assert!(workspace.apply_load_result(0, Ok(loaded), cx));
+    });
+    let position = point(px(700.), px(180.));
+    for reading in [true, false] {
+        workspace.update(cx, |workspace, cx| {
+            if reading {
+                workspace.show_reading(cx);
+            } else {
+                workspace.show_editor(cx);
+            }
+            workspace.focus_document(cx);
+        });
+        cx.run_until_parked();
+        let anchor = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                if reading {
+                    let list = workspace
+                        .reading_panel()
+                        .unwrap()
+                        .read(cx)
+                        .list_state()
+                        .logical_scroll_top();
+                    (list.item_ix, f32::from(list.offset_in_item))
+                } else {
+                    let editor = workspace
+                        .editor(crate::app::PaneSide::Left)
+                        .unwrap()
+                        .read(cx);
+                    let (source, fraction) = editor.top_source_anchor(&editor.snapshot(cx));
+                    (source.0 as usize, fraction)
+                }
+            })
+        };
+        let start = anchor(cx);
+        trackpad(cx, position, 1., -60., TouchPhase::Started);
+        trackpad(cx, position, 0., 0., TouchPhase::Ended);
+        let scrolled = anchor(cx);
+        assert_ne!(start, scrolled, "the viewport must be scrollable");
+        for (sign, visible) in [(-1., false), (1., true)] {
+            for (x, y, phase) in [
+                (2., -2., TouchPhase::Started),
+                (12., -3., TouchPhase::Moved),
+                (40., -5., TouchPhase::Moved),
+                (1., -12., TouchPhase::Moved),
+                (0., -1., TouchPhase::Ended),
+                (3., -4., TouchPhase::Moved),
+            ] {
+                trackpad(cx, position, sign * x, y, phase);
+                assert_eq!(anchor(cx), scrolled, "reading={reading}, phase={phase:?}");
+            }
+            assert_eq!(workspace.read_with(cx, |w, _| w.sidebar_visible()), visible);
+        }
+    }
+}
+
+#[gpui::test]
 fn horizontal_document_scrolling_takes_priority_over_sidebar_swipes(cx: &mut gpui::TestAppContext) {
     let (_, workspace, cx) = fixture(cx);
     cx.simulate_resize(gpui::size(px(1000.), px(650.)));
@@ -314,8 +382,8 @@ fn horizontal_document_scrolling_takes_priority_over_sidebar_swipes(cx: &mut gpu
     });
     cx.run_until_parked();
     let position = point(px(700.), px(100.));
-    trackpad(cx, position, -10., 0., TouchPhase::Started);
-    trackpad(cx, position, -60., 0., TouchPhase::Moved);
+    trackpad(cx, position, -10., -2., TouchPhase::Started);
+    trackpad(cx, position, -60., -4., TouchPhase::Moved);
     trackpad(cx, position, 0., 0., TouchPhase::Ended);
     workspace.read_with(cx, |workspace, cx| {
         assert!(workspace.sidebar_visible());
@@ -516,8 +584,8 @@ fn horizontal_tree_scrolling_takes_priority_over_sidebar_swipes(cx: &mut gpui::T
     });
     assert!(scroll.max_offset().x > px(0.));
     let position = scroll.bounds().center();
-    trackpad(cx, position, -10., 0., TouchPhase::Started);
-    trackpad(cx, position, -60., 0., TouchPhase::Moved);
+    trackpad(cx, position, -10., -2., TouchPhase::Started);
+    trackpad(cx, position, -60., -4., TouchPhase::Moved);
     trackpad(cx, position, 0., 0., TouchPhase::Ended);
     assert!(workspace.read_with(cx, |workspace, _| workspace.sidebar_visible()));
     assert!(scroll.offset().x < px(0.));
@@ -558,8 +626,8 @@ fn horizontal_reading_table_scrolling_takes_priority_over_sidebar_swipes(
         })
         .expect("wide table has a horizontal scroll viewport");
     let position = scroll.bounds().center();
-    trackpad(cx, position, -10., 0., TouchPhase::Started);
-    trackpad(cx, position, -60., 0., TouchPhase::Moved);
+    trackpad(cx, position, -10., -2., TouchPhase::Started);
+    trackpad(cx, position, -60., -4., TouchPhase::Moved);
     trackpad(cx, position, 0., 0., TouchPhase::Ended);
     assert!(workspace.read_with(cx, |workspace, _| workspace.sidebar_visible()));
     assert!(scroll.offset().x < px(0.));

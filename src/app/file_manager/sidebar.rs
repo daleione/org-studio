@@ -43,14 +43,6 @@ impl WorkspaceWindow {
         event: &gpui::ScrollWheelEvent,
         cx: &mut Context<Self>,
     ) {
-        if self.state.ready().is_none()
-            || self.file_overview_is_open()
-            || self.file_manager.tree.menu.is_some()
-            || self.file_manager.sidebar_resize.is_some()
-        {
-            self.file_manager.sidebar_swipe = Default::default();
-            return;
-        }
         let outcome = self
             .file_manager
             .sidebar_swipe

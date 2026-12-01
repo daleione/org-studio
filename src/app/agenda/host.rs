@@ -71,7 +71,7 @@ pub(crate) struct AgendaHost {
     pub(super) sidebar_resize: Option<SidebarResizeSession>,
     pub(super) sidebar_visibility_animation: Option<Tween>,
     pub(super) sidebar_section_animations: [Option<Tween>; 4],
-    sidebar_swipe: SidebarSwipe,
+    pub(super) sidebar_swipe: SidebarSwipe,
     pub(super) inspector_scroll: ScrollHandle,
     pub(super) analysis_generation: u64,
     navigation_engine: QueryEngine,
@@ -632,11 +632,11 @@ mod tests {
     fn horizontal_trackpad_swipes_hide_and_show_the_sidebar_once() {
         let now = Instant::now();
         let mut host = AgendaHost::new();
-        let started = host.handle_sidebar_swipe(&swipe(-10., 1., gpui::TouchPhase::Started), now);
+        let started = host.handle_sidebar_swipe(&swipe(-10., 0., gpui::TouchPhase::Started), now);
         assert!(started.consumed);
         assert!(!started.visibility_changed);
 
-        let hidden = host.handle_sidebar_swipe(&swipe(-40., 1., gpui::TouchPhase::Moved), now);
+        let hidden = host.handle_sidebar_swipe(&swipe(-40., 0., gpui::TouchPhase::Moved), now);
         assert!(hidden.consumed);
         assert!(hidden.visibility_changed);
         assert!(!host.sidebar_visible);
@@ -645,8 +645,8 @@ mod tests {
         assert!(!repeated.visibility_changed);
         host.handle_sidebar_swipe(&swipe(0., 0., gpui::TouchPhase::Ended), now);
 
-        host.handle_sidebar_swipe(&swipe(10., 1., gpui::TouchPhase::Started), now);
-        let shown = host.handle_sidebar_swipe(&swipe(40., 1., gpui::TouchPhase::Moved), now);
+        host.handle_sidebar_swipe(&swipe(10., 0., gpui::TouchPhase::Started), now);
+        let shown = host.handle_sidebar_swipe(&swipe(40., 0., gpui::TouchPhase::Moved), now);
         assert!(shown.visibility_changed);
         assert!(host.sidebar_visible);
     }

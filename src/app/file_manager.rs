@@ -686,9 +686,18 @@ impl WorkspaceWindow {
                 self.body(entity.clone(), viewport_width, minimap_reveal, window, cx)
             }
         };
+        let gestures_enabled = self.content_route == ContentRoute::Document
+            && self.state.ready().is_some()
+            && !self.file_overview_is_open()
+            && self.file_manager.tree.menu.is_none()
+            && self.file_manager.sidebar_resize.is_none();
+        if !gestures_enabled {
+            self.file_manager.sidebar_swipe.reset();
+        }
         let gesture_entity = entity.clone();
         body.relative()
-            .when(self.content_route == ContentRoute::Document, |body| {
+            .when(gestures_enabled, |body| {
+                let body = self.file_manager.sidebar_swipe.surface().child(body);
                 body.on_scroll_wheel(move |event, _, cx| {
                     gesture_entity.update(cx, |this, cx| this.file_sidebar_scroll(event, cx));
                 })

@@ -530,9 +530,8 @@ impl super::AgendaHost {
             titlebar_inset,
         });
         let gesture_workspace = workspace.clone();
-        div()
-            .size_full()
-            .relative()
+        self.sidebar_swipe
+            .surface()
             .flex()
             .font_family(ui_family("SF Pro Text"))
             .text_color(rgb(super::style::INK()))
