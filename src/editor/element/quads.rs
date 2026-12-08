@@ -46,7 +46,7 @@ pub(super) fn push_swatch_quads(
             theme.background,
         ));
         let first_quad = quads.len();
-        RangeHighlight::rounded(fill.into()).paint(quads, hit, span.bytes.clone(), wrap_width);
+        RangeHighlight::swatch(fill.into()).paint(quads, hit, span.bytes.clone(), wrap_width);
         if literal & 0xff != 0xff {
             let pattern = checkerboard(
                 rgba(crate::org_syntax::color::swatch_checker_fill(

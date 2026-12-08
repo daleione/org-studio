@@ -559,92 +559,26 @@ fn large_fold_animations_shape_only_a_bounded_sample_of_changed_lines() {
 }
 
 #[gpui::test]
-fn swatch_quads_follow_the_literal_glyph_box(cx: &mut gpui::TestAppContext) {
-    cx.update(crate::editor::init);
-    let source = "palette: #ff0000 done\nbody\n";
-    let session = cx.new(|_| {
-        DocumentSession::from_utf8(
-            Path::new("swatch.org").to_path_buf(),
-            source.as_bytes().to_vec(),
-        )
-        .unwrap()
-    });
-    let (editor, cx) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
-    cx.simulate_resize(gpui::size(px(900.0), px(400.0)));
-    cx.run_until_parked();
-    let theme = crate::theme::current_theme();
-
-    let span = |swatch: Option<u32>, bytes: std::ops::Range<usize>| {
-        crate::editor::syntax::EditorSemanticSpan {
-            bytes,
-            color: None,
-            weight: None,
-            italic: false,
-            underline: false,
-            strikethrough: false,
-            pill: false,
-            swatch,
-            link: None,
-        }
+fn quoted_color_swatches_stay_within_the_literal(cx: &mut TestAppContext) {
+    let (editor, view) = caret_editor(cx, r##"Palette: "#24678A", "#D4AC6280"."##);
+    let frame = prepared_frame(&editor, view);
+    let row = &frame.rows[0].hit;
+    let [solid, translucent, checker] = frame.swatches.as_slice() else {
+        panic!("expected two swatches and one transparency checkerboard");
     };
-
-    // A span without a swatch must not paint anything.
-    cx.read(|cx| {
-        let editor = editor.read(cx);
-        let row = editor
-            .hit_rows
-            .iter()
-            .find(|row| row.line.0 == 0)
-            .expect("the palette row is rendered");
-        let mut quads = Vec::new();
-        push_swatch_quads(
-            &mut quads,
-            row,
-            std::slice::from_ref(&span(None, 0..1)),
-            px(800.0),
-            theme,
-        );
-        assert!(quads.is_empty());
-    });
-
-    cx.read(|cx| {
-        let editor = editor.read(cx);
-        let row = editor
-            .hit_rows
-            .iter()
-            .find(|row| row.line.0 == 0)
-            .expect("the palette row is rendered");
-        let text = row.layout.text.clone();
-        let start = text.find("#ff0000").expect("hex literal");
-        let end = start + "#ff0000".len();
-        let mut quads = Vec::new();
-        push_swatch_quads(
-            &mut quads,
-            row,
-            std::slice::from_ref(&span(Some(0xff0000ff), start..end)),
-            px(800.0),
-            theme,
-        );
-        assert_eq!(quads.len(), 1);
-        let quad = &quads[0];
-        let start_x = row.position_for_display_index(start).unwrap().x;
-        let end_x = row.position_for_display_index(end).unwrap().x;
-        // The shared pill geometry pads the glyph box on both sides.
-        let pad = px(crate::editor::highlight::RangeHighlight::PAD_X);
-        let inset = px(crate::editor::highlight::RangeHighlight::INSET_Y);
-        assert_eq!(quad.bounds.left(), row.text_origin_x + start_x - pad);
-        assert_eq!(quad.bounds.right(), row.text_origin_x + end_x + pad);
-        assert_eq!(quad.bounds.top(), row.origin_y + inset);
-        assert_eq!(quad.bounds.bottom(), row.origin_y + row.line_height - inset);
-        assert_eq!(
-            quad.corner_radii.top_left,
-            px(crate::editor::highlight::RangeHighlight::RADIUS)
-        );
-        assert_eq!(
-            quad.corner_radii.bottom_right,
-            px(crate::editor::highlight::RangeHighlight::RADIUS)
-        );
-    });
+    for (literal, quad) in [("#24678A", solid), ("#D4AC6280", translucent)] {
+        let start = row.layout.text.find(literal).unwrap();
+        let (left, right) = row
+            .positions_for_display_range(start..start + literal.len())
+            .unwrap();
+        assert_eq!(quad.bounds.left(), row.text_origin_x + left.x);
+        assert_eq!(quad.bounds.right(), row.text_origin_x + right.x);
+        assert!(quad.bounds.top() > row.origin_y);
+        assert!(quad.bounds.bottom() < row.origin_y + row.line_height);
+        assert!(quad.corner_radii.top_left > px(0.));
+    }
+    assert_eq!(checker.bounds, translucent.bounds);
+    assert_eq!(checker.corner_radii, translucent.corner_radii);
 }
 
 #[gpui::test]

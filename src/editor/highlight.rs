@@ -1,9 +1,7 @@
 //! Shared rounded background painted behind a run of source text.
 //!
-//! Org tag pills, hex-color swatches and the transient hover highlights all
-//! paint the same shape: a wrap-aware rounded rectangle with horizontal
-//! breathing room. Keeping one implementation means radius and padding stay in
-//! sync across every consumer.
+//! Tag pills, hex-color swatches and hover highlights share the same
+//! wrap-aware geometry.
 
 use std::ops::Range;
 
@@ -19,28 +17,31 @@ use super::HitRow;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RangeHighlight {
     /// Horizontal breathing room added on both sides of the text.
-    pub(super) pad_x: f32,
-    /// Vertical inset from the line box, so adjacent rows never touch.
-    pub(super) inset_y: f32,
+    pad_x: f32,
     /// Corner radius of the range's outermost corners.
-    pub(super) radius: f32,
-    pub(super) fill: Hsla,
+    radius: f32,
+    fill: Hsla,
 }
 
 impl RangeHighlight {
-    /// Side padding shared by tag pills and color swatches.
-    pub(super) const PAD_X: f32 = 3.0;
-    /// Vertical inset shared by tag pills and color swatches.
-    pub(super) const INSET_Y: f32 = 2.0;
-    /// Corner radius shared by tag pills and color swatches.
-    pub(super) const RADIUS: f32 = 5.0;
+    /// Vertical inset from the line box shared by all highlights.
+    const INSET_Y: f32 = 2.0;
 
-    /// The standard rounded background used by tag pills and color swatches.
+    /// The padded background used by tag pills and hover highlights.
     pub(super) fn rounded(fill: Hsla) -> Self {
         Self {
-            pad_x: Self::PAD_X,
-            inset_y: Self::INSET_Y,
-            radius: Self::RADIUS,
+            pad_x: 3.0,
+            radius: 5.0,
+            fill,
+        }
+    }
+
+    /// An opaque swatch ends at the literal's caret boundaries so adjacent
+    /// punctuation keeps its own background.
+    pub(super) fn swatch(fill: Hsla) -> Self {
+        Self {
+            pad_x: 0.0,
+            radius: 3.0,
             fill,
         }
     }
@@ -59,8 +60,8 @@ impl RangeHighlight {
         }
         if let Some(table) = &hit.table_layout {
             for bounds in table.range_bounds(range, hit.line_height) {
-                let top = hit.origin_y + bounds.top() + px(self.inset_y);
-                let bottom = hit.origin_y + bounds.bottom() - px(self.inset_y);
+                let top = hit.origin_y + bounds.top() + px(Self::INSET_Y);
+                let bottom = hit.origin_y + bounds.bottom() - px(Self::INSET_Y);
                 if bottom <= top {
                     continue;
                 }
@@ -85,7 +86,7 @@ impl RangeHighlight {
         let first_row = (f32::from(start_position.y) / line_height_px).round() as usize;
         let last_row = (f32::from(end_position.y) / line_height_px).round() as usize;
         let pad = px(self.pad_x);
-        let inset = px(self.inset_y);
+        let inset = px(Self::INSET_Y);
         let radius = px(self.radius);
         let zero = px(0.0);
         let single_row = first_row == last_row;
