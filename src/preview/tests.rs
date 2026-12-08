@@ -1920,15 +1920,6 @@ fn ready_document(app: &WorkspaceWindow, cx: &gpui::App) -> std::sync::Arc<super
     }
 }
 
-fn apply_load_result(
-    app: &mut WorkspaceWindow,
-    generation: u64,
-    result: Result<super::LoadedDocument, (std::path::PathBuf, String)>,
-    cx: &mut gpui::TestAppContext,
-) -> bool {
-    cx.update(|cx| app.apply_load_result(generation, result, cx))
-}
-
 fn cycle_panel_global_visibility(app: &WorkspaceWindow, cx: &mut gpui::App) {
     app.reading_panel()
         .unwrap()
@@ -2339,11 +2330,12 @@ fn editor_only_workspace_load_does_not_build_a_hidden_preview(cx: &mut gpui::Tes
     std::fs::write(&path, "* Heading\nbody\n").unwrap();
     let loaded = super::load_workspace_document(path.clone(), false).unwrap();
     let _ = std::fs::remove_file(&path);
-    let mut app = WorkspaceWindow::with_split_layout(false);
-    app.generation = 1;
-    assert!(cx.update(|cx| app.apply_load_result(1, Ok(loaded), cx)));
-    assert!(app.document_session().is_some());
-    assert!(app.reading_panel().is_none());
+    let workspace = cx.new(|_| WorkspaceWindow::with_split_layout(false));
+    workspace.update(cx, |app, cx| {
+        assert!(app.apply_load_result(0, Ok(loaded), cx));
+        assert!(app.document_session().is_some());
+        assert!(app.reading_panel().is_none());
+    });
 }
 
 #[gpui::test]
@@ -2479,10 +2471,11 @@ fn export_source_uses_the_live_edited_session(cx: &mut gpui::TestAppContext) {
     std::fs::write(&path, "old").unwrap();
     let loaded = super::load_workspace_document(path.clone(), false).unwrap();
     let _ = std::fs::remove_file(&path);
-    let mut app = WorkspaceWindow::with_split_layout(false);
-    app.generation = 1;
-    assert!(cx.update(|cx| app.apply_load_result(1, Ok(loaded), cx)));
-    let session = app.document_session().unwrap().clone();
+    let workspace = cx.new(|_| WorkspaceWindow::with_split_layout(false));
+    let session = workspace.update(cx, |app, cx| {
+        assert!(app.apply_load_result(0, Ok(loaded), cx));
+        app.document_session().unwrap().clone()
+    });
     cx.update(|cx| {
         session.update(cx, |session, cx| {
             session
@@ -2501,7 +2494,8 @@ fn export_source_uses_the_live_edited_session(cx: &mut gpui::TestAppContext) {
                 .unwrap();
         });
     });
-    let (snapshot, export_path, format) = cx.update(|cx| app.current_export_source(cx).unwrap());
+    let (snapshot, export_path, format) =
+        workspace.read_with(cx, |app, cx| app.current_export_source(cx).unwrap());
     assert_eq!(snapshot.copy_range(ByteRange::new(0, 3)), "new");
     assert_eq!(export_path, path);
     assert_eq!(format, super::DocumentFormat::Org);
@@ -3648,39 +3642,29 @@ fn collapse_keeps_an_offscreen_peer_behind_a_bounded_flow_shell(cx: &mut gpui::T
 fn open_failure_retains_previous_session_and_rejects_stale_completion(
     cx: &mut gpui::TestAppContext,
 ) {
-    let path = std::env::temp_dir().join(format!(
-        "org-studio-reload-state-{}.org",
-        std::process::id()
-    ));
-    std::fs::write(&path, "* retained\n").unwrap();
-    let document = super::load_document(path.clone()).unwrap();
-    let _ = std::fs::remove_file(&path);
+    let workspace = cx.new(|_| WorkspaceWindow::with_split_layout(true));
+    workspace.update(cx, |app, cx| {
+        let document = loaded_document("notes.org", "* Notes\n");
+        assert!(app.apply_load_result(0, Ok(document), cx));
+        let session = app.document_session().unwrap().clone();
+        let path = std::path::PathBuf::from("missing.org");
+        let generation = app.begin_open(path.clone(), std::time::Instant::now());
+        app.pending_navigation = Some((generation, "destination".into()));
+        assert!(app.apply_load_result(
+            generation,
+            Err::<super::LoadedDocument, _>((path, "open failed".into())),
+            cx,
+        ));
+        assert!(matches!(app.state, WorkspaceLoadState::Ready { .. }));
+        assert!(app.pending_navigation.is_none());
+        assert_eq!(app.document_session(), Some(&session));
 
-    let mut app = WorkspaceWindow::with_split_layout(true);
-    app.generation = 1;
-    assert!(apply_load_result(&mut app, 1, Ok(document), cx));
-    assert!(app.state.ready().is_some());
-    let session = app.document_session().unwrap().clone();
-
-    app.generation = 2;
-    assert!(apply_load_result(
-        &mut app,
-        2,
-        Err((path.clone(), "reload failed".to_owned())),
-        cx,
-    ));
-    assert!(matches!(app.state, WorkspaceLoadState::Failed { .. }));
-    assert!(app.state.ready().is_some());
-    assert_eq!(app.document_session(), Some(&session));
-
-    let stale_path = path.with_extension("md");
-    std::fs::write(&stale_path, "# stale\n").unwrap();
-    let stale = super::load_document(stale_path.clone()).unwrap();
-    let _ = std::fs::remove_file(stale_path);
-    assert!(!apply_load_result(&mut app, 1, Ok(stale), cx));
-    assert!(matches!(app.state, WorkspaceLoadState::Failed { .. }));
-    assert!(app.state.ready().is_some());
-    assert_eq!(app.document_session(), Some(&session));
+        let stale = loaded_document("stale.md", "# Stale\n");
+        assert!(!app.apply_load_result(0, Ok(stale), cx));
+        assert_eq!(app.document_session(), Some(&session));
+        assert!(app.dismiss_echo_message());
+        assert!(app.displayed_echo_message(cx).is_none());
+    });
 }
 
 #[gpui::test]

@@ -709,6 +709,58 @@ fn keyboard_cancel_restores_home_and_the_tool_route(cx: &mut gpui::TestAppContex
 }
 
 #[gpui::test]
+fn pinch_opens_overview_after_a_recent_file_cannot_be_opened(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::editor::init);
+    let directory = tempfile::tempdir().unwrap();
+    let missing = directory.path().join("missing.org");
+    let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
+    let doc = draft(&w, "notes.org", "* Unsaved notes", cx);
+    w.update(cx, |w, cx| {
+        w.recent_documents = vec![crate::recent_documents::RecentDocument {
+            path: missing.clone(),
+            opened_at: 1,
+        }];
+        w.open_buffer_picker(crate::app::buffers::PickerIntent::Switch, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("missing.org");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let position = cx.update(|window, cx| {
+        let workspace = w.read(cx);
+        let error = workspace.displayed_echo_message(cx).expect("open error");
+        assert!(error.text.contains(missing.to_str().unwrap()));
+        workspace.overview_stage_bounds(window).center()
+    });
+    for (phase, delta) in [
+        (TouchPhase::Started, 0.),
+        (TouchPhase::Moved, -0.5),
+        (TouchPhase::Ended, 0.),
+    ] {
+        cx.simulate_event(gpui::PinchEvent {
+            position,
+            delta,
+            phase,
+            ..Default::default()
+        });
+    }
+    cx.update(|window, app| {
+        w.update(app, |w, cx| {
+            complete_motion(w, window, cx);
+            let overview = w
+                .file_overview
+                .session
+                .as_ref()
+                .expect("pinch opens overview");
+            assert_eq!(overview.phase, Phase::Visible);
+            assert_eq!(overview.origin, Some(doc.read(cx).id()));
+            assert_eq!(w.document_session(), Some(&doc));
+            assert!(doc.read(cx).is_dirty());
+        });
+    });
+}
+
+#[gpui::test]
 fn pinch_is_continuous_and_escape_preserves_the_origin(cx: &mut gpui::TestAppContext) {
     cx.update(crate::editor::init);
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
@@ -1038,6 +1090,10 @@ fn titlebar_toggle_reverses_returning_on_the_first_click(cx: &mut gpui::TestAppC
 
 #[gpui::test]
 fn titlebar_toggle_reopens_during_return_and_selection_handoff(cx: &mut gpui::TestAppContext) {
+    // Changing the global palette during a handoff invalidates the retained frame.
+    let _guard = crate::theme::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     cx.update(crate::editor::init);
     for (select_other, fading) in [(false, false), (false, true), (true, false), (true, true)] {
         let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));

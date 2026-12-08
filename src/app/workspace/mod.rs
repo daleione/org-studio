@@ -644,36 +644,13 @@ impl WorkspaceWindow {
                 self.language,
             ),
             WorkspaceLoadState::Loading { path, .. } => render_loading(path, self.language),
-            WorkspaceLoadState::Failed {
-                path,
-                message,
-                previous,
-            } => {
-                let error = format!("{}: {message}", path.display());
-                if let Some(previous) = previous.as_ref() {
-                    self.render_document_layout(
-                        previous,
-                        entity.clone(),
-                        PaneRenderContext {
-                            width: editor_width,
-                            minimap_width,
-                            minimap_reveal,
-                            workspace: self.document_workspace,
-                            preparing: false,
-                            window,
-                            cx,
-                        },
-                    )
-                } else {
-                    render_home(
-                        entity.clone(),
-                        &self.recent_documents,
-                        Some(&error),
-                        None,
-                        self.language,
-                    )
-                }
-            }
+            WorkspaceLoadState::Failed { path, message } => render_home(
+                entity.clone(),
+                &self.recent_documents,
+                Some(&format!("{}: {message}", path.display())),
+                None,
+                self.language,
+            ),
             WorkspaceLoadState::Ready { document: ready } => self.render_document_layout(
                 ready,
                 entity.clone(),
@@ -1321,20 +1298,7 @@ impl WorkspaceWindow {
                     .to_string_lossy()
             );
         }
-        let path: Option<&std::path::Path> = match &self.state {
-            WorkspaceLoadState::Loading { path, .. } => Some(path.as_path()),
-            WorkspaceLoadState::Failed {
-                previous: Some(document),
-                ..
-            } => Some(document.session.read(cx).path()),
-            WorkspaceLoadState::Failed {
-                path,
-                previous: None,
-                ..
-            } => Some(path.as_path()),
-            WorkspaceLoadState::Ready { document } => Some(document.session.read(cx).path()),
-            WorkspaceLoadState::Empty => None,
-        };
+        let path = self.document_path(cx);
         let title = self
             .document_session()
             .filter(|s| s.read(cx).file_path().is_none())

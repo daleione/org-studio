@@ -9,7 +9,10 @@ use gpui::{Context, PathPromptOptions};
 
 use crate::preview::{WorkspaceReloadedDocument, reload_workspace_document};
 use crate::{
-    app::{ContentRoute, PanePair, ReadyDocument, WorkspaceLoadState, WorkspaceWindow},
+    app::{
+        ContentRoute, PanePair, ReadyDocument, WorkspaceLoadState, WorkspaceWindow,
+        echo_area::EchoMessage,
+    },
     motion::{MINIMAP_MOTION, Tween},
     preview::{
         InitialDocumentLoad, ReadingPreviewPanel, WorkspaceLoadedDocument, accept_generation,
@@ -298,7 +301,7 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn set_document_notice(&mut self, error: Option<Arc<str>>) {
-        self.set_echo_message(error.map(crate::app::echo_area::EchoMessage::error));
+        self.set_echo_message(error.map(EchoMessage::error));
     }
 
     fn apply_reload_result(
@@ -561,7 +564,7 @@ impl WorkspaceWindow {
         &mut self,
         generation: u64,
         result: Result<T, (PathBuf, String)>,
-        cx: &mut impl AppContext,
+        cx: &mut Context<Self>,
     ) -> bool
     where
         T: Into<WorkspaceLoadedDocument>,
@@ -575,10 +578,9 @@ impl WorkspaceWindow {
                 .and_then(|(pending_generation, surface)| {
                     (pending_generation == generation).then_some(surface)
                 });
-        let previous = self.state.take_ready();
         self.state = match result {
             Ok(loaded) => {
-                if let Some(previous) = previous {
+                if let Some(previous) = self.state.take_ready() {
                     self.park_document(previous);
                 }
                 // Soft wrap is deliberately document-local. A transient M-z
@@ -729,20 +731,25 @@ impl WorkspaceWindow {
             }
             Err((path, message)) => {
                 self.buffers.cancel_open(&path);
-                if previous.is_none() {
+                self.file_tree_open_failed(&path, cx);
+                self.pending_navigation = None;
+                self.agenda.pending_text_task = None;
+                self.agenda.pending_text_generation = None;
+                if let Some(document) = self.state.take_ready() {
+                    self.show_echo_message(
+                        EchoMessage::error(format!(
+                            "Could not open {}: {message}. Showing the previous file.",
+                            path.display()
+                        )),
+                        cx,
+                    );
+                    WorkspaceLoadState::Ready { document }
+                } else {
                     self.derived.latest = None;
-                }
-                WorkspaceLoadState::Failed {
-                    path,
-                    message,
-                    previous,
+                    WorkspaceLoadState::Failed { path, message }
                 }
             }
         };
-        if matches!(self.state, WorkspaceLoadState::Failed { .. }) {
-            self.agenda.pending_text_task = None;
-            self.agenda.pending_text_generation = None;
-        }
         self.apply_pending_navigation(generation, cx);
         true
     }

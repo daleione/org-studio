@@ -6,7 +6,7 @@ use gpui::{
     Animation, AnimationExt, Context, Entity, MouseButton, Role, Task, div, prelude::*, px, rgb,
 };
 
-use super::{WorkspaceLoadState, WorkspaceWindow};
+use super::WorkspaceWindow;
 use crate::theme::current_theme;
 
 pub(crate) const ECHO_AREA_HEIGHT: f32 = 36.0;
@@ -117,17 +117,6 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn displayed_echo_message(&self, cx: &gpui::App) -> Option<EchoMessage> {
-        if let WorkspaceLoadState::Failed {
-            path,
-            message,
-            previous: Some(_),
-        } = &self.state
-        {
-            return Some(EchoMessage::error(format!(
-                "Could not open {}: {message}. Showing the previous file.",
-                path.display()
-            )));
-        }
         if self
             .echo
             .message

@@ -31,15 +31,8 @@ impl WorkspaceWindow {
         pane: crate::app::PaneSide,
         cx: &gpui::App,
     ) -> Option<StatusLineSnapshot> {
-        let document = match &self.state {
-            WorkspaceLoadState::Ready { document }
-            | WorkspaceLoadState::Failed {
-                previous: Some(document),
-                ..
-            } => document,
-            WorkspaceLoadState::Empty
-            | WorkspaceLoadState::Loading { .. }
-            | WorkspaceLoadState::Failed { previous: None, .. } => return None,
+        let WorkspaceLoadState::Ready { document } = &self.state else {
+            return None;
         };
         self.document_status_snapshot_for(document, self.document_workspace, pane, cx)
     }

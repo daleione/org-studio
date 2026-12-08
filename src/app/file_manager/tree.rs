@@ -192,27 +192,33 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
+    pub(crate) fn file_tree_open_failed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self
+            .file_manager
+            .tree
+            .pending_open
+            .take_if(|(pending, _)| pending == path)
+            .is_some()
+            && self.content_route == ContentRoute::Document
+        {
+            self.focus_sidebar(cx);
+        }
+    }
+
     pub(super) fn prepare_file_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.file_manager.sidebar_visible || self.content_route != ContentRoute::Document {
             self.file_manager.tree.pending_open = None;
             return;
         }
-        if let Some((path, focus_editor)) = self.file_manager.tree.pending_open.clone() {
-            match &self.state {
-                super::WorkspaceLoadState::Ready { document }
-                    if document.session.read(cx).path() == path =>
-                {
-                    self.file_manager.tree.pending_open = None;
-                    if focus_editor {
-                        self.focus_document(cx);
-                    }
-                }
-                super::WorkspaceLoadState::Failed { path: failed, .. } if *failed == path => {
-                    self.file_manager.tree.pending_open = None;
-                    self.focus_sidebar(cx);
-                }
-                _ => {}
-            }
+        if let super::WorkspaceLoadState::Ready { document } = &self.state
+            && let Some((_, focus_editor)) = self
+                .file_manager
+                .tree
+                .pending_open
+                .take_if(|(path, _)| document.session.read(cx).path() == path)
+            && focus_editor
+        {
+            self.focus_document(cx);
         }
         if self.file_manager.tree.input.is_none() {
             let input = cx.new(|cx| {

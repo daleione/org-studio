@@ -225,7 +225,6 @@ pub(crate) enum WorkspaceLoadState {
     Failed {
         path: PathBuf,
         message: String,
-        previous: Option<ReadyDocument>,
     },
 }
 
@@ -269,24 +268,24 @@ impl WorkspaceLoadState {
     pub(crate) fn ready(&self) -> Option<&ReadyDocument> {
         match self {
             Self::Ready { document } => Some(document),
-            Self::Loading { previous, .. } | Self::Failed { previous, .. } => previous.as_ref(),
-            Self::Empty => None,
+            Self::Loading { previous, .. } => previous.as_ref(),
+            Self::Empty | Self::Failed { .. } => None,
         }
     }
 
     pub(crate) fn take_ready(&mut self) -> Option<ReadyDocument> {
         match std::mem::replace(self, Self::Empty) {
             Self::Ready { document } => Some(document),
-            Self::Loading { previous, .. } | Self::Failed { previous, .. } => previous,
-            Self::Empty => None,
+            Self::Loading { previous, .. } => previous,
+            Self::Empty | Self::Failed { .. } => None,
         }
     }
 
     pub(crate) fn ready_mut(&mut self) -> Option<&mut ReadyDocument> {
         match self {
             Self::Ready { document } => Some(document),
-            Self::Loading { previous, .. } | Self::Failed { previous, .. } => previous.as_mut(),
-            Self::Empty => None,
+            Self::Loading { previous, .. } => previous.as_mut(),
+            Self::Empty | Self::Failed { .. } => None,
         }
     }
 }
