@@ -43,7 +43,7 @@ fn reading_semantic_golden(document: &super::PreviewSnapshot) -> String {
             VisualRowKind::Quote => format!("quote:{text}"),
             VisualRowKind::Code(ReadingCodeRow::End) => continue,
             VisualRowKind::Code(_) => {
-                let language = visual.code_language.as_deref().unwrap_or("code");
+                let language = visual.code_language().unwrap_or("code");
                 if document.format == DocumentFormat::Markdown {
                     match document.markdown_blocks[visual.block_id as usize].kind {
                         MarkdownKind::Code {
@@ -355,6 +355,41 @@ fn org_plantuml_result_image_is_rendered_below_the_source_block() {
 }
 
 #[test]
+fn json_reading_rows_distinguish_multiline_keys_from_array_strings() {
+    use crate::syntax_highlighting::{CodeHighlightKind, JsonToken};
+
+    for (path, open, close) in [
+        ("palette.org", "#+begin_src json", "#+end_src"),
+        ("palette.md", "```json", "```"),
+    ] {
+        let source = format!(
+            "{open}\n{{\n  \"label\"\n  : null\n}}\n{close}\n{open}\n[\n  \"label\"\n]\n{close}\n"
+        );
+        let document = loaded_document(path, &source).into_preview();
+        let map = document.display_map.as_ref().unwrap();
+        let roles: Vec<_> = (0..document.projection.rows.len())
+            .map(|row| map.runs(row))
+            .filter(|runs| runs.text.trim() == "\"label\"")
+            .map(|runs| {
+                let [span] = runs.code_spans.as_ref() else {
+                    panic!("expected one quoted JSON token in {path}")
+                };
+                assert_eq!(&runs.text[span.start..span.end], "\"label\"");
+                span.kind
+            })
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                CodeHighlightKind::Json(JsonToken::Key),
+                CodeHighlightKind::Json(JsonToken::String)
+            ],
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn ordinary_org_source_block_keeps_its_physical_code_rows() {
     use super::projection::VisualRowKind;
 
@@ -391,13 +426,9 @@ fn reading_checkbox_action_only_targets_the_structural_prefix() {
 fn markdown_code_action_uses_the_precomputed_body_range() {
     let source = "```rust\nlet value = 1;\n```\n";
     let document = loaded_document("code.md", source).into_preview();
-    let action = document
-        .projection
-        .rows
-        .iter()
-        .position(|row| row.code_action_range.is_some())
-        .and_then(|row| super::code_action(&document, row))
-        .expect("opening fence exposes a copy action");
+    let action = super::code_action(&document, 0).expect("opening fence exposes a copy action");
+    assert!(super::code_action(&document, 1).is_none());
+    assert!(super::code_action(&document, 2).is_none());
     assert_eq!(
         document.text.copy_range(action.target().source_range),
         "let value = 1;\n"

@@ -130,6 +130,9 @@ pub(super) fn build_frame(
         mut image_resize_handles,
     ) = {
         let mut shaping = RowShaping {
+            highlighter: editor
+                .syntax_service
+                .row_highlighter(&editor_path, &snapshot),
             editor,
             snapshot: &snapshot,
             window,

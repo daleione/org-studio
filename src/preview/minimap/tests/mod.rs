@@ -708,11 +708,18 @@ fn display_run_slices_rebase_inline_and_syntax_ranges() {
             kind: InlineKind::Link,
             target: Some("target".into()),
         }]),
-        code_spans: Arc::from([CodeHighlightSpan {
-            start: 4,
-            end: 9,
-            kind: super::super::CodeHighlightKind::String,
-        }]),
+        code_spans: Arc::from([
+            CodeHighlightSpan {
+                start: 0,
+                end: 2,
+                kind: super::super::CodeHighlightKind::Number,
+            },
+            CodeHighlightSpan {
+                start: 4,
+                end: 9,
+                kind: super::super::CodeHighlightKind::String,
+            },
+        ]),
     };
     let sliced = slice_display_runs(&runs, 5..9);
     assert_eq!(sliced.text.as_ref(), "5678");
@@ -722,6 +729,7 @@ fn display_run_slices_rebase_inline_and_syntax_ranges() {
         (sliced.code_spans[0].start, sliced.code_spans[0].end),
         (0, 4)
     );
+    assert!(slice_display_runs(&runs, 9..10).code_spans.is_empty());
 }
 
 fn empty_runs(text: &'static str) -> DisplayRuns {

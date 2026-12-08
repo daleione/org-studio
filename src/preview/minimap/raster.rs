@@ -288,25 +288,6 @@ pub(crate) fn cosmic_color(rgb: u32) -> cosmic_text::Color {
     cosmic_text::Color::rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-pub(crate) fn syntax_color(kind: crate::preview::CodeHighlightKind, style: PreviewStyle) -> u32 {
-    let palette = style.palette;
-    match kind {
-        crate::preview::CodeHighlightKind::Attribute => palette.attribute,
-        crate::preview::CodeHighlightKind::Boolean
-        | crate::preview::CodeHighlightKind::Constant => palette.constant,
-        crate::preview::CodeHighlightKind::Comment => palette.comment,
-        crate::preview::CodeHighlightKind::Function => palette.function,
-        crate::preview::CodeHighlightKind::Keyword => palette.keyword,
-        crate::preview::CodeHighlightKind::Number => palette.number,
-        crate::preview::CodeHighlightKind::Operator
-        | crate::preview::CodeHighlightKind::Punctuation => palette.operator,
-        crate::preview::CodeHighlightKind::Property
-        | crate::preview::CodeHighlightKind::Variable => palette.variable,
-        crate::preview::CodeHighlightKind::String => palette.string,
-        crate::preview::CodeHighlightKind::Type => palette.type_name,
-    }
-}
-
 pub(crate) fn cosmic_runs(
     kind: PreviewLineKind,
     line: &DisplayRuns,
@@ -394,7 +375,7 @@ pub(crate) fn cosmic_runs(
                 .iter()
                 .find(|span| span.start < end && span.end > start)
             {
-                color = syntax_color(span.kind, preview_style);
+                color = palette.syntax_color(span.kind);
                 if matches!(span.kind, crate::preview::CodeHighlightKind::Comment) {
                     style = cosmic_text::Style::Italic;
                 }

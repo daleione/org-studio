@@ -131,7 +131,7 @@ pub(in crate::preview) fn code_action(
     display_row: usize,
 ) -> Option<PreviewAction> {
     let row = document.projection.rows.get(display_row)?;
-    let range = row.code_action_range?;
+    let range = document.projection.copyable_code_body(row)?;
     let syntax_id = if document.format == DocumentFormat::Org {
         Some(
             document

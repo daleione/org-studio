@@ -2,10 +2,6 @@
 use super::*;
 use crate::components::UiTextExt;
 use crate::components::selection_style::HOVER_BACKGROUND;
-use crate::document::{
-    DocumentFormat, LineCursor,
-    markdown::{fence_close, fence_open},
-};
 use crate::typography::{ui_family, ui_font, ui_px};
 use gpui::{
     Corners, Edges, Hitbox, HitboxBehavior, ShapedLine, TextAlign, TextRun, point, quad, size,
@@ -128,46 +124,6 @@ impl CopyButtonPaint {
     }
 }
 
-/// Read only the chosen block, retaining its exact body bytes and line endings.
-fn block_body(
-    snapshot: &DocumentSnapshot,
-    format: DocumentFormat,
-    offset: ByteOffset,
-) -> Option<String> {
-    let mut lines = LineCursor::within(snapshot, ByteRange::new(offset.0, snapshot.len_bytes()))?;
-    let opening = lines.next_line()?;
-    let header = opening.text.trim();
-    let logical = opening.text.trim_end_matches(['\r', '\n']);
-    let fence = match format {
-        DocumentFormat::Org => {
-            if !header
-                .split_whitespace()
-                .next()?
-                .eq_ignore_ascii_case("#+begin_src")
-            {
-                return None;
-            }
-            None
-        }
-        DocumentFormat::Markdown => Some(fence_open(logical)?),
-    };
-    let start = opening.range.end;
-    let mut end = ByteOffset(snapshot.len_bytes());
-    while let Some(line) = lines.next_line() {
-        let closed = if let Some((marker, count, _)) = &fence {
-            let logical = line.text.trim_end_matches(['\r', '\n']);
-            fence_close(logical, *marker, *count)
-        } else {
-            line.text.trim().eq_ignore_ascii_case("#+end_src")
-        };
-        if closed {
-            end = line.range.start;
-            break;
-        }
-    }
-    Some(snapshot.copy_range(ByteRange::new(start.0, end.0)))
-}
-
 impl SemanticEditor {
     pub(super) fn source_copy_down(&mut self, event: &MouseDownEvent) -> bool {
         self.source_copy.press = self
@@ -283,11 +239,14 @@ impl SemanticEditor {
         if !hit.bounds.contains(&position) || snapshot.revision() != hit.revision {
             return;
         }
-        let format = DocumentFormat::from_path(self.session.read(cx).syntax_path());
+        let path = self.session.read(cx).syntax_path().to_owned();
         let executor = cx.background_executor().clone();
         self.source_copy.task = Some(cx.spawn(async move |this, cx| {
             let body = executor
-                .spawn(async move { block_body(&snapshot, format, hit.offset) })
+                .spawn(async move {
+                    syntax::source_block_body(&snapshot, &path, hit.offset)
+                        .map(|body| snapshot.copy_range(body))
+                })
                 .await;
             let Some(body) = body else {
                 return;

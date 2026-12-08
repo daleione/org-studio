@@ -12,13 +12,13 @@ use crate::{
     org_syntax::inline::{InlineKind, InlineSpan},
     preview::{
         CodeHighlightSpan, DocumentFormat, PreviewRow, PreviewSnapshot, code_highlight_style,
-        highlight_code,
         org_line::{parse_heading_with_config, parse_list_item},
         parse_document_inline,
         projection::{ReadingCodeRow, ReadingProjection, VisualRowId, VisualRowKind},
         style::PreviewStyle,
         table::{ReadingTableLayout, TableRowProjection},
     },
+    syntax_highlighting::highlight_code_row,
 };
 #[cfg(test)]
 use unicode_segmentation::UnicodeSegmentation;
@@ -720,7 +720,7 @@ pub(crate) fn materialize_runs(model: &PreviewDisplayMap, row: usize) -> Display
             .trim_start()
             .to_owned(),
         (_, VisualRowKind::Code(ReadingCodeRow::Start), _) => {
-            visual.code_language.as_deref().unwrap_or("code").to_owned()
+            visual.code_language().unwrap_or("code").to_owned()
         }
         (_, VisualRowKind::Code(ReadingCodeRow::End), _) => String::new(),
         (_, VisualRowKind::Diagram(_), _) => String::new(),
@@ -743,12 +743,27 @@ pub(crate) fn materialize_runs(model: &PreviewDisplayMap, row: usize) -> Display
     } else {
         (source.into(), Arc::from([]))
     };
-    let code_spans = model
-        .projection
-        .rows
-        .get(row)
-        .and_then(|row| row.code_language.as_deref())
-        .and_then(|language| highlight_code(language, &text).ok())
+    let code_spans = visual
+        .code_block
+        .as_ref()
+        .and_then(|block| {
+            let language = block.language.as_deref()?;
+            highlight_code_row(language, &text, |language| {
+                if !matches!(visual.kind, VisualRowKind::Code(ReadingCodeRow::Body)) {
+                    return None;
+                }
+                let body = visual.code_body_at(line.content.range.start)?;
+                let offset = (line.content.range.start.0 - body.start.0) as usize;
+                Some(
+                    block
+                        .highlights
+                        .row(language, offset..offset + text.len(), || {
+                            model.text.copy_range(body)
+                        }),
+                )
+            })
+            .ok()
+        })
         .unwrap_or_default()
         .into();
     let source_segments = exact_source_segments(
@@ -852,18 +867,7 @@ pub(crate) fn slice_display_runs(runs: &DisplayRuns, range: Range<usize>) -> Dis
             })
             .collect::<Vec<_>>()
             .into(),
-        code_spans: runs
-            .code_spans
-            .iter()
-            .filter_map(|span| {
-                (span.start < end && span.end > start).then_some(CodeHighlightSpan {
-                    start: span.start.max(start) - start,
-                    end: span.end.min(end) - start,
-                    kind: span.kind,
-                })
-            })
-            .collect::<Vec<_>>()
-            .into(),
+        code_spans: CodeHighlightSpan::in_range(&runs.code_spans, start..end).into(),
     }
 }
 

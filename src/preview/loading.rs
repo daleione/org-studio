@@ -1639,7 +1639,7 @@ mod tests {
                 std::mem::discriminant(&actual.kind),
                 std::mem::discriminant(&expected.kind)
             );
-            assert_eq!(actual.code_language, expected.code_language);
+            assert_eq!(actual.code_language(), expected.code_language());
             assert_eq!(
                 incremental.text.copy_range(
                     incremental
@@ -1727,7 +1727,7 @@ mod tests {
         assert!(
             code_rows
                 .iter()
-                .all(|row| row.code_language.as_deref() == Some("python"))
+                .all(|row| row.code_language() == Some("python"))
         );
     }
 

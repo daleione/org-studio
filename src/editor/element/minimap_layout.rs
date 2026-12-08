@@ -147,6 +147,9 @@ pub(super) fn schedule_minimap_layout_preparation(
             resized: &request.table_layouts,
         };
 
+        let highlighter = request
+            .syntax_service
+            .row_highlighter(&request.key.path, &request.snapshot);
         for chunk_start in (0..line_count).step_by(YIELD_LINE_INTERVAL as usize) {
             if cancellation_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
                 return None;
@@ -243,8 +246,12 @@ pub(super) fn schedule_minimap_layout_preparation(
                         source_line.visible_range,
                         request.key.source_reveals.iter().copied(),
                     );
-                    let mut spans =
-                        syntax::semantic_spans(&request.key.path, &display.text, line_style);
+                    let mut spans = highlighter.display_spans(
+                        line_style,
+                        &display,
+                        source_line.visible_range.start,
+                        false,
+                    );
                     let projection = crate::editor::presentation::project_line(
                         &request.key.path,
                         &display.text,

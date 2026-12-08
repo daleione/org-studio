@@ -97,6 +97,7 @@ pub(super) fn visible_source_ordinals(
 }
 
 pub(super) struct RowShaping<'a> {
+    pub(super) highlighter: syntax::EditorRowHighlighter<'a>,
     pub(super) editor: &'a SemanticEditor,
     pub(super) snapshot: &'a DocumentSnapshot,
     pub(super) window: &'a mut Window,
@@ -250,10 +251,10 @@ impl RowShaping<'_> {
                 },
             )
         } else {
-            semantic_row = syntax::semantic_spans_for_row(
-                self.editor.session.read(self.cx).syntax_path(),
-                &text,
+            semantic_row = self.highlighter.display_spans(
                 line_style,
+                &display,
+                content_range.start,
                 ruled.is_some_and(|row| !row.header && !row.separator),
             );
             let caret = anchor

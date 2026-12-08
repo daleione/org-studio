@@ -277,6 +277,102 @@ fn org_code_content_does_not_receive_org_inline_semantics() {
     assert!(runs[0].strikethrough.is_none());
 }
 
+fn json_row_tokens(
+    service: &EditorSyntaxService,
+    task: &EditorRowHighlighter<'_>,
+    line: u64,
+) -> Vec<(crate::syntax_highlighting::JsonToken, String)> {
+    let query = SparseEditorStyleSnapshot::query_lines(task.path, task.snapshot, &[line], service);
+    let style = query.snapshot.line(line).unwrap();
+    let display =
+        crate::editor::layout_map::expand_tabs(task.snapshot.copy_range(style.source_range));
+    task.display_spans(style, &display, style.source_range.start, false)
+        .into_iter()
+        .filter_map(|span| match span.color? {
+            EditorColorToken::Json(role) => Some((role, display.text[span.bytes].to_owned())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn json_colors_follow_the_block_context_and_displayed_tab_offsets() {
+    use crate::syntax_highlighting::JsonToken::{Constant, Key, Number, String as Value};
+    let body =
+        "{\r\n\t\"湖泊\"\r\n : [\"a:b\", {\"x\\\"y\": -3.5, \"open\": true, \"limit\": null}]\r\n}";
+    for (file, prefix, suffix) in [
+        ("sample.org", "#+begin_src JSON\r\n", "\r\n#+end_src"),
+        ("sample.md", "~~~~json\r\n", "\r\n~~~~"),
+        ("sample.json", "", ""),
+    ] {
+        let path = Path::new(file);
+        let snapshot =
+            DocumentSnapshot::from_utf8(format!("{prefix}{body}{suffix}").into_bytes()).unwrap();
+        let first = u64::from(!prefix.is_empty()) + 1;
+        let service = EditorSyntaxService::default();
+        let task = service.row_highlighter(path, &snapshot);
+        let tokens = [first, first + 1]
+            .into_iter()
+            .flat_map(|line| json_row_tokens(&service, &task, line))
+            .collect::<Vec<_>>();
+        let expected = [
+            (Key, r#""湖泊""#),
+            (Value, r#""a:b""#),
+            (Key, r#""x\"y""#),
+            (Number, "-3.5"),
+            (Key, r#""open""#),
+            (Constant, "true"),
+            (Key, r#""limit""#),
+            (Constant, "null"),
+        ];
+        assert_eq!(
+            tokens,
+            expected.map(|(role, text)| (role, text.to_owned())),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn json_keys_follow_edits_even_when_minimap_reads_an_older_snapshot() {
+    use crate::document::{DocumentBuffer, EditTransaction, TextEdit};
+    use crate::syntax_highlighting::BLOCK_PARSE_COUNT;
+    use crate::syntax_highlighting::JsonToken;
+
+    let path = Path::new("example.json");
+    let mut buffer = DocumentBuffer::from_utf8(b"[\n\"red\",\n\"blue\"\n]".to_vec()).unwrap();
+    let old = buffer.snapshot();
+    let service = EditorSyntaxService::default();
+    let in_flight = service.row_highlighter(path, &old);
+    let role = |task: &EditorRowHighlighter<'_>, line| json_row_tokens(&service, task, line)[0].0;
+    assert_eq!(role(&in_flight, 1), JsonToken::String);
+
+    buffer
+        .commit(EditTransaction::new(
+            old.revision(),
+            vec![TextEdit::new(
+                ByteRange::new(0, old.len_bytes()),
+                "{\n\"red\": 1,\n\"blue\": 2\n}",
+            )],
+        ))
+        .unwrap();
+    let current = buffer.snapshot();
+    service.invalidate_from(current.document_id(), current.revision(), 0);
+    let live = service.row_highlighter(path, &current);
+    assert_eq!(role(&live, 1), JsonToken::Key);
+
+    let before = BLOCK_PARSE_COUNT.get();
+    assert_eq!(role(&in_flight, 2), JsonToken::String);
+    assert_eq!(BLOCK_PARSE_COUNT.get(), before);
+
+    // A worker can acquire its snapshot's highlights after a newer revision was published.
+    let late = service.row_highlighter(path, &old);
+    assert_eq!(role(&late, 1), JsonToken::String);
+    assert_eq!(role(&late, 2), JsonToken::String);
+    assert_eq!(role(&live, 2), JsonToken::Key);
+    assert_eq!(BLOCK_PARSE_COUNT.get() - before, 1);
+}
+
 #[test]
 fn editor_code_runs_use_the_declared_source_language() {
     for (path, language, source) in [

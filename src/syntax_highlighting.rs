@@ -7,6 +7,27 @@ use std::{
 };
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum JsonToken {
+    Key,
+    String,
+    Number,
+    Constant,
+}
+
+// Only these native captures get a JSON face. Escapes inherit their enclosing string.
+const JSON_CAPTURES: [(&str, CodeHighlightKind); 5] = {
+    use CodeHighlightKind::{Comment, Json};
+    use JsonToken::{Constant, Key, Number, String};
+    [
+        ("string.special.key", Json(Key)),
+        ("string", Json(String)),
+        ("number", Json(Number)),
+        ("constant.builtin", Json(Constant)),
+        ("comment", Comment),
+    ]
+};
+
 const HIGHLIGHT_NAMES: &[&str] = &[
     "attribute",
     "boolean",
@@ -44,8 +65,53 @@ pub(crate) struct CodeHighlightSpan {
     pub(crate) kind: CodeHighlightKind,
 }
 
-#[derive(Clone, Copy, Debug)]
+impl CodeHighlightSpan {
+    /// Restrict sorted source spans to a row or soft wrap and rebase its byte offsets.
+    pub(crate) fn in_range(spans: &[Self], range: std::ops::Range<usize>) -> Vec<Self> {
+        if range.is_empty() {
+            return Vec::new();
+        }
+        let first = spans.partition_point(|span| span.end <= range.start);
+        spans[first..]
+            .iter()
+            .take_while(|span| span.start < range.end)
+            .map(|span| Self {
+                start: span.start.saturating_sub(range.start),
+                end: span.end.min(range.end) - range.start,
+                kind: span.kind,
+            })
+            .collect()
+    }
+}
+
+/// Native captures are relative to the block, so every row can share the same parse.
+#[derive(Debug, Default)]
+pub(crate) struct CodeBlockHighlights(OnceLock<Vec<CodeHighlightSpan>>);
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BLOCK_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl CodeBlockHighlights {
+    pub(crate) fn row(
+        &self,
+        language: &str,
+        bytes: std::ops::Range<usize>,
+        source: impl FnOnce() -> String,
+    ) -> Vec<CodeHighlightSpan> {
+        let spans = self.0.get_or_init(|| {
+            #[cfg(test)]
+            BLOCK_PARSE_COUNT.set(BLOCK_PARSE_COUNT.get() + 1);
+            highlight_code(language, &source()).unwrap_or_default()
+        });
+        CodeHighlightSpan::in_range(spans, bytes)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CodeHighlightKind {
+    Json(JsonToken),
     Attribute,
     Boolean,
     Comment,
@@ -82,10 +148,21 @@ pub(crate) fn language_for_path(path: &Path) -> Option<&'static str> {
     })
 }
 
-pub(crate) fn highlight_code(
+/// Object keys need their enclosing JSON block. Other grammars use the displayed line.
+pub(crate) fn highlight_code_row(
     language: &str,
-    source: &str,
+    text: &str,
+    block: impl FnOnce(&str) -> Option<Vec<CodeHighlightSpan>>,
 ) -> Result<Vec<CodeHighlightSpan>, String> {
+    if language.trim().eq_ignore_ascii_case("json")
+        && let Some(spans) = block(language)
+    {
+        return Ok(spans);
+    }
+    highlight_code(language, text)
+}
+
+fn highlight_code(language: &str, source: &str) -> Result<Vec<CodeHighlightSpan>, String> {
     let normalized = language.trim().to_ascii_lowercase();
     if matches!(normalized.as_str(), "typst" | "typ") {
         let _highlight = tracing::info_span!("syntax_highlight").entered();
@@ -185,13 +262,20 @@ pub(crate) fn highlight_code(
                 tree_sitter_typescript::LOCALS_QUERY,
             )
         }
-        "json" => (
-            tree_sitter_json::LANGUAGE.into(),
-            "json",
-            tree_sitter_json::HIGHLIGHTS_QUERY,
-            "",
-            "",
-        ),
+        "json" => {
+            // The stock query's later generic string capture can shadow its wildcard key.
+            combined_query = format!(
+                "{}\n(pair key: (string) @string.special.key)",
+                tree_sitter_json::HIGHLIGHTS_QUERY
+            );
+            (
+                tree_sitter_json::LANGUAGE.into(),
+                "json",
+                combined_query.as_str(),
+                "",
+                "",
+            )
+        }
         "go" | "golang" => (
             tree_sitter_go::LANGUAGE.into(),
             "go",
@@ -225,7 +309,11 @@ pub(crate) fn highlight_code(
     let mut configuration =
         HighlightConfiguration::new(language, name, highlights, injections, locals)
             .map_err(|error| error.to_string())?;
-    configuration.configure(HIGHLIGHT_NAMES);
+    if name == "json" {
+        configuration.configure(&JSON_CAPTURES.map(|(capture, _)| capture));
+    } else {
+        configuration.configure(HIGHLIGHT_NAMES);
+    }
 
     let configuration = Arc::new(configuration);
     let lock_wait = tracing::info_span!("highlighter_configuration_lock_wait").entered();
@@ -313,6 +401,13 @@ fn highlight_with_configuration(
     let events = highlighter
         .highlight(configuration, source.as_bytes(), None, |_| None)
         .map_err(|error| error.to_string())?;
+    let capture_kind = |index: usize| {
+        if configuration.language_name == "json" {
+            Some(JSON_CAPTURES[index].1)
+        } else {
+            code_highlight_kind(HIGHLIGHT_NAMES[index])
+        }
+    };
     let mut active = Vec::new();
     let mut spans = Vec::new();
     for event in events {
@@ -324,7 +419,7 @@ fn highlight_with_configuration(
             HighlightEvent::Source { start, end } => {
                 if start < end
                     && let Some(index) = active.last()
-                    && let Some(kind) = code_highlight_kind(HIGHLIGHT_NAMES[*index])
+                    && let Some(kind) = capture_kind(*index)
                 {
                     spans.push(CodeHighlightSpan { start, end, kind });
                 }
@@ -335,7 +430,7 @@ fn highlight_with_configuration(
 }
 
 fn code_highlight_kind(name: &str) -> Option<CodeHighlightKind> {
-    let root = name.split('.').next().unwrap_or(name);
+    let root = name.split('.').next()?;
     Some(match root {
         "attribute" => CodeHighlightKind::Attribute,
         "boolean" => CodeHighlightKind::Boolean,

@@ -50,6 +50,7 @@ pub(crate) struct PreviewComponentVariants {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct PreviewPalette {
+    pub(crate) json: crate::theme::JsonPalette,
     pub(crate) background: u32,
     pub(crate) surface: u32,
     pub(crate) surface_elevated: u32,
@@ -84,6 +85,25 @@ pub(crate) struct PreviewPalette {
     pub(crate) variable: u32,
     pub(crate) operator: u32,
     pub(crate) attribute: u32,
+}
+
+impl PreviewPalette {
+    pub(crate) fn syntax_color(&self, kind: super::CodeHighlightKind) -> u32 {
+        use super::CodeHighlightKind;
+        match kind {
+            CodeHighlightKind::Json(token) => self.json.color(token),
+            CodeHighlightKind::Attribute => self.attribute,
+            CodeHighlightKind::Boolean | CodeHighlightKind::Constant => self.constant,
+            CodeHighlightKind::Comment => self.comment,
+            CodeHighlightKind::Function => self.function,
+            CodeHighlightKind::Keyword => self.keyword,
+            CodeHighlightKind::Number => self.number,
+            CodeHighlightKind::Operator | CodeHighlightKind::Punctuation => self.operator,
+            CodeHighlightKind::Property | CodeHighlightKind::Variable => self.variable,
+            CodeHighlightKind::String => self.string,
+            CodeHighlightKind::Type => self.type_name,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -354,6 +374,7 @@ const BASE_STYLE: PreviewStyle = PreviewStyle {
     name_zh: "基础",
     name_en: "Base",
     palette: PreviewPalette {
+        json: crate::theme::JsonPalette::Light,
         background: 0xffffff,
         surface: 0xf5f5f7,
         surface_elevated: 0xffffff,
@@ -430,6 +451,7 @@ const WARM_CLAY_STYLE: PreviewStyle = PreviewStyle {
     name_zh: "暖陶",
     name_en: "Warm Clay",
     palette: PreviewPalette {
+        json: crate::theme::JsonPalette::Light,
         background: 0xf9f9f7,
         surface: 0xf4f4f2,
         surface_elevated: 0xffffff,
@@ -507,6 +529,7 @@ const WARM_CLAY_STYLE: PreviewStyle = PreviewStyle {
 // dark ramp for Warm Clay so its character survives.
 const BASE_STYLE_DARK: PreviewStyle = PreviewStyle {
     palette: PreviewPalette {
+        json: crate::theme::JsonPalette::Dark,
         background: 0x121d28,
         surface: 0x18232f,
         surface_elevated: 0x1e2b39,
@@ -547,6 +570,7 @@ const BASE_STYLE_DARK: PreviewStyle = PreviewStyle {
 
 const WARM_CLAY_STYLE_DARK: PreviewStyle = PreviewStyle {
     palette: PreviewPalette {
+        json: crate::theme::JsonPalette::Dark,
         background: 0x151210,
         surface: 0x1c1815,
         surface_elevated: 0x231e1a,

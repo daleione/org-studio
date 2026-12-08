@@ -59,6 +59,9 @@ impl MinimapRasterRequest {
     ) -> Vec<TextRow> {
         // Only the start of each visual row fits in the minimap. Keep the source context
         // leading up to those slices so tabs and inline markup project as in the editor.
+        let highlighter = self
+            .syntax_service
+            .row_highlighter(&self.path, &self.snapshot);
         let mut rows = Vec::with_capacity(self.raster_lines.len());
         for group in self
             .raster_lines
@@ -80,7 +83,7 @@ impl MinimapRasterRequest {
                 let mut display = crate::editor::layout_map::expand_tabs(source);
                 let mut spans = Vec::new();
                 if let Some(style) = style {
-                    spans = syntax::semantic_spans(&self.path, &display.text, style);
+                    spans = highlighter.display_spans(style, &display, range.start, false);
                     let reveal = crate::editor::presentation::local_reveals(
                         &display,
                         range,

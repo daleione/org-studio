@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    document::{EditLog, Revision, RevisionDelta, RevisionRange, TextSnapshot},
+    document::{ByteRange, EditLog, Revision, RevisionDelta, RevisionRange, TextSnapshot},
     org_syntax::{BlockArena, BlockId, BlockKind},
 };
 
@@ -93,10 +93,31 @@ pub(crate) struct VisualRow {
     pub(crate) block_id: BlockId,
     pub(crate) semantic_revision: u64,
     pub(crate) kind: VisualRowKind,
-    pub(crate) code_language: Option<Arc<str>>,
-    pub(crate) code_action_range: Option<crate::document::ByteRange>,
+    pub(crate) code_block: Option<Arc<ReadingCodeBlock>>,
     pub(crate) style_kind: RowStyleKind,
-    pub(crate) render: PreviewRow,
+    // Semantic coordinates from when this row and its source block were built.
+    render: PreviewRow,
+}
+
+#[derive(Debug)]
+pub(crate) struct ReadingCodeBlock {
+    owner: BlockId,
+    body: ByteRange,
+    pub(crate) language: Option<Arc<str>>,
+    pub(crate) highlights: crate::syntax_highlighting::CodeBlockHighlights,
+}
+
+impl VisualRow {
+    pub(crate) fn code_language(&self) -> Option<&str> {
+        self.code_block.as_ref()?.language.as_deref()
+    }
+
+    pub(crate) fn code_body_at(&self, row_start: crate::document::ByteOffset) -> Option<ByteRange> {
+        let body = self.code_block.as_ref()?.body;
+        let shift = i128::from(row_start.0) - i128::from(self.render.content.range.start.0);
+        let start = u64::try_from(i128::from(body.start.0) + shift).ok()?;
+        Some(ByteRange::new(start, start + body.len()))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -404,8 +425,7 @@ impl ReadingProjection {
                 block_id: entry.source.owner,
                 semantic_revision: 0,
                 kind: VisualRowKind::Plot(plot),
-                code_language: None,
-                code_action_range: None,
+                code_block: None,
                 style_kind: RowStyleKind::Image,
                 render,
             };
@@ -493,7 +513,6 @@ impl ReadingProjection {
                     .map_err(|_| ProjectionPatchError::StaleSnapshot)?;
                 let mut row = row.clone();
                 row.source = source;
-                row.render.content = source;
                 Ok(row)
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -533,6 +552,15 @@ impl ReadingProjection {
         let mut row = visual.render;
         row.content = self.edit_log.map_range(visual.source, self.revision).ok()?;
         Some(row)
+    }
+
+    /// Org body rows share their source block ID. In Markdown the opening fence owns the action.
+    pub(crate) fn copyable_code_body(&self, row: &VisualRow) -> Option<ByteRange> {
+        if row.code_block.as_ref()?.owner != row.block_id {
+            return None;
+        }
+        let source = self.edit_log.map_range(row.source, self.revision).ok()?;
+        row.code_body_at(source.range.start)
     }
 
     fn affected_visual_range_with_log(
@@ -832,20 +860,31 @@ pub(crate) fn build_visual_rows(
     markdown_blocks: &[MarkdownBlock],
     resources: ReadingProjectionResources<'_>,
 ) -> Vec<VisualRow> {
+    let mut code_block: Option<Arc<ReadingCodeBlock>> = None;
     source_rows
         .iter()
         .map(|row| {
             let kind = visual_kind(text, format, row, blocks, markdown_blocks, resources);
             let style_kind =
                 visual_row_style_kind(format, &kind, row.block_id, blocks, markdown_blocks);
+            let range = row.content.range;
+            if !code_block.as_ref().is_some_and(|block| {
+                (block.body.start <= range.start
+                    && range.start < block.body.end
+                    && range.end <= block.body.end)
+                    || (range.start == block.body.end
+                        && matches!(kind, VisualRowKind::Code(ReadingCodeRow::End)))
+            }) {
+                code_block =
+                    reading_code_block(format, row.block_id, blocks, markdown_blocks).map(Arc::new);
+            }
             VisualRow {
                 id: visual_row_id(row, revision),
                 source: row.content,
                 block_id: row.block_id,
                 semantic_revision: revision.0,
                 kind,
-                code_language: visual_code_language(format, row.block_id, blocks, markdown_blocks),
-                code_action_range: code_action_range(format, row.block_id, blocks, markdown_blocks),
+                code_block: code_block.clone(),
                 style_kind,
                 render: *row,
             }
@@ -913,52 +952,69 @@ fn visual_row_style_kind(
     }
 }
 
-fn code_action_range(
+fn reading_code_block(
     format: DocumentFormat,
     block_id: BlockId,
     blocks: &BlockArena,
     markdown_blocks: &[MarkdownBlock],
-) -> Option<crate::document::ByteRange> {
-    match format {
-        DocumentFormat::Org => match blocks.nodes().get(block_id as usize)?.kind {
-            BlockKind::SourceBlock { .. } | BlockKind::ExampleBlock => {
-                Some(blocks.nodes()[block_id as usize].content)
-            }
-            _ => None,
-        },
+) -> Option<ReadingCodeBlock> {
+    use crate::preview::CodeRowRole;
+    let index = block_id as usize;
+    let (owner, body, language) = match format {
+        DocumentFormat::Org => {
+            let node = blocks.nodes().get(index)?;
+            let language = match &node.kind {
+                BlockKind::SourceBlock { language } => language.as_deref(),
+                BlockKind::ExampleBlock => None,
+                _ => return None,
+            };
+            (block_id, node.content, language)
+        }
         DocumentFormat::Markdown => {
-            let block_index = block_id as usize;
-            if !matches!(
-                markdown_blocks.get(block_index)?.kind,
-                MarkdownKind::Code {
-                    role: crate::preview::CodeRowRole::Open,
-                    ..
-                }
-            ) {
+            let MarkdownKind::Code { role, language } = &markdown_blocks.get(index)?.kind else {
                 return None;
-            }
-            let mut body = markdown_blocks
+            };
+            // A partial projection can start inside a fenced block.
+            let open = if *role == CodeRowRole::Open {
+                index
+            } else {
+                markdown_blocks[..index].iter().rposition(|block| {
+                    matches!(
+                        block.kind,
+                        MarkdownKind::Code {
+                            role: CodeRowRole::Open,
+                            ..
+                        }
+                    )
+                })?
+            };
+            let start = markdown_blocks[open].source.end;
+            let end = markdown_blocks[open + 1..]
                 .iter()
-                .skip(block_index + 1)
                 .take_while(|block| {
                     matches!(
                         block.kind,
                         MarkdownKind::Code {
-                            role: crate::preview::CodeRowRole::Body,
+                            role: CodeRowRole::Body,
                             ..
                         }
                     )
                 })
-                .map(|block| block.source);
-            let first = body.next().unwrap_or_else(|| {
-                let end = markdown_blocks[block_index].source.end.0;
-                crate::document::ByteRange::new(end, end)
-            });
-            Some(body.fold(first, |range, next| {
-                crate::document::ByteRange::new(range.start.0, next.end.0)
-            }))
+                .last()
+                .map_or(start, |block| block.source.end);
+            (
+                open as BlockId,
+                ByteRange { start, end },
+                language.as_deref(),
+            )
         }
-    }
+    };
+    Some(ReadingCodeBlock {
+        owner,
+        body,
+        language: language.map(Arc::from),
+        highlights: Default::default(),
+    })
 }
 
 fn geometry_compatible(old: &VisualRow, new: &VisualRow) -> bool {
@@ -1085,24 +1141,6 @@ fn reading_indent(indent: &str) -> u16 {
         .min(u16::MAX as usize) as u16
 }
 
-fn visual_code_language(
-    format: DocumentFormat,
-    block_id: BlockId,
-    blocks: &BlockArena,
-    markdown_blocks: &[MarkdownBlock],
-) -> Option<Arc<str>> {
-    match format {
-        DocumentFormat::Org => match &blocks.nodes()[block_id as usize].kind {
-            BlockKind::SourceBlock { language } => language.as_deref().map(Arc::from),
-            _ => None,
-        },
-        DocumentFormat::Markdown => match &markdown_blocks[block_id as usize].kind {
-            MarkdownKind::Code { language, .. } => language.as_deref().map(Arc::from),
-            _ => None,
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1119,8 +1157,7 @@ mod tests {
             block_id: index as u32,
             semantic_revision: revision.0,
             kind: VisualRowKind::Text,
-            code_language: None,
-            code_action_range: None,
+            code_block: None,
             style_kind: RowStyleKind::Paragraph,
             render: PreviewRow {
                 block_id: index as u32,
@@ -1207,8 +1244,7 @@ mod tests {
             block_id: 1,
             semantic_revision: 1,
             kind: VisualRowKind::Text,
-            code_language: None,
-            code_action_range: None,
+            code_block: None,
             style_kind: RowStyleKind::Paragraph,
             render: row(1, Revision(1)).render,
         };
@@ -1268,7 +1304,16 @@ mod tests {
 
     #[test]
     fn projection_rebases_before_bounded_history_expires() {
-        let rows = VisualRowTree::from_rows((0..3).map(|index| row(index, Revision(0))).collect());
+        let mut original = (0..3)
+            .map(|index| row(index, Revision(0)))
+            .collect::<Vec<_>>();
+        original[2].code_block = Some(Arc::new(ReadingCodeBlock {
+            owner: original[2].block_id,
+            body: ByteRange::new(20, 25),
+            language: Some(Arc::from("json")),
+            highlights: Default::default(),
+        }));
+        let rows = VisualRowTree::from_rows(original);
         let mut snapshot = ReadingProjection {
             revision: Revision(0),
             revisions: VisualRevisions::default(),
@@ -1294,6 +1339,11 @@ mod tests {
                 .0;
         }
         assert_eq!(snapshot.revision, Revision(300));
+        let current = snapshot.source_row(2).unwrap().content.range;
+        assert_eq!(
+            snapshot.copyable_code_body(snapshot.rows.get(2).unwrap()),
+            Some(current)
+        );
         assert_eq!(
             snapshot.source_row(2).unwrap().content.range,
             ByteRange::new(320, 325)

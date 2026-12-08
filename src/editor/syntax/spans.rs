@@ -3,6 +3,7 @@
 use super::{EditorLineStyle, EditorStyleId, Language, language};
 use crate::{
     org_syntax::inline::{BracketLink, InlineKind, InlineText},
+    syntax_highlighting::{CodeHighlightSpan, highlight_code_row},
     theme::Theme,
 };
 use gpui::{FontStyle, FontWeight, TextRun, UnderlineStyle, px, rgb, rgba};
@@ -25,6 +26,7 @@ struct SpanStyle {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::editor) enum EditorColorToken {
+    Json(crate::syntax_highlighting::JsonToken),
     Hidden,
     Foreground,
     TableLabel,
@@ -60,6 +62,7 @@ pub(in crate::editor) enum EditorColorToken {
 impl EditorColorToken {
     pub(in crate::editor) fn resolve(self, theme: &Theme) -> u32 {
         match self {
+            Self::Json(token) => theme.json.color(token),
             Self::Foreground => theme.foreground,
             Self::TableLabel => {
                 u32::from(rgb(theme.foreground).blend(rgb(theme.accent).opacity(0.48))) >> 8
@@ -274,11 +277,42 @@ pub(in crate::editor) fn semantic_spans(
     semantic_spans_for_row(path, text, line_style, false)
 }
 
+impl super::EditorRowHighlighter<'_> {
+    pub(in crate::editor) fn display_spans(
+        &self,
+        style: &EditorLineStyle,
+        display: &crate::document::TextProjection,
+        start: crate::document::ByteOffset,
+        ruled_body: bool,
+    ) -> Vec<EditorSemanticSpan> {
+        row_spans(self.path, &display.text, style, ruled_body, |language| {
+            let len = display.display_to_source(display.text.len());
+            let mut spans = self.block_spans(language, style, start, len);
+            for span in &mut spans {
+                let range = display.display_range(span.start..span.end);
+                span.start = range.start;
+                span.end = range.end;
+            }
+            Some(spans)
+        })
+    }
+}
+
 pub(in crate::editor) fn semantic_spans_for_row(
     path: &Path,
     text: &str,
     line_style: &EditorLineStyle,
     ruled_body: bool,
+) -> Vec<EditorSemanticSpan> {
+    row_spans(path, text, line_style, ruled_body, |_| None)
+}
+
+fn row_spans(
+    path: &Path,
+    text: &str,
+    line_style: &EditorLineStyle,
+    ruled_body: bool,
+    block: impl FnOnce(&str) -> Option<Vec<CodeHighlightSpan>>,
 ) -> Vec<EditorSemanticSpan> {
     let mut spans = Vec::<(Range<usize>, SpanStyle)>::new();
     let verbatim = matches!(
@@ -353,7 +387,7 @@ pub(in crate::editor) fn semantic_spans_for_row(
         }
     }
     if let Some(language) = line_style.code_language.as_deref()
-        && let Ok(code_spans) = crate::syntax_highlighting::highlight_code(language, text)
+        && let Ok(code_spans) = highlight_code_row(language, text, block)
     {
         spans.extend(
             code_spans
@@ -515,6 +549,7 @@ fn code_span_style(kind: crate::syntax_highlighting::CodeHighlightKind, source: 
 
     let color = match kind {
         CodeHighlightKind::Keyword if source.starts_with('#') => EditorColorToken::Comment,
+        CodeHighlightKind::Json(token) => EditorColorToken::Json(token),
         CodeHighlightKind::Attribute => EditorColorToken::Attribute,
         CodeHighlightKind::Boolean | CodeHighlightKind::Constant => EditorColorToken::Constant,
         CodeHighlightKind::Comment => EditorColorToken::Comment,

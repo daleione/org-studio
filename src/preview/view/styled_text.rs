@@ -25,19 +25,7 @@ pub(in crate::preview) fn code_highlight_style(
     kind: CodeHighlightKind,
     preview_style: PreviewStyle,
 ) -> HighlightStyle {
-    let palette = preview_style.palette;
-    let color = match kind {
-        CodeHighlightKind::Attribute => palette.attribute,
-        CodeHighlightKind::Boolean | CodeHighlightKind::Constant => palette.constant,
-        CodeHighlightKind::Comment => palette.comment,
-        CodeHighlightKind::Function => palette.function,
-        CodeHighlightKind::Keyword => palette.keyword,
-        CodeHighlightKind::Number => palette.number,
-        CodeHighlightKind::Operator | CodeHighlightKind::Punctuation => palette.operator,
-        CodeHighlightKind::Property | CodeHighlightKind::Variable => palette.variable,
-        CodeHighlightKind::String => palette.string,
-        CodeHighlightKind::Type => palette.type_name,
-    };
+    let color = preview_style.palette.syntax_color(kind);
     HighlightStyle {
         color: Some(rgb(color).into()),
         font_style: matches!(kind, CodeHighlightKind::Comment).then_some(FontStyle::Italic),

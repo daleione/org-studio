@@ -10,6 +10,8 @@ use crate::document::{
     TextSnapshot,
 };
 
+use crate::syntax_highlighting::{CodeBlockHighlights, CodeHighlightSpan};
+
 mod display;
 mod spans;
 mod style;
@@ -36,7 +38,7 @@ enum Language {
 
 /// Revision-coherent Editor semantics shared by every Editor pane for a document.
 ///
-/// The service owns syntax checkpoints only. Layout, folds, raster state, and
+/// The service owns syntax checkpoints and source-block captures. Layout, folds, raster state, and
 /// viewport state remain pane-local.
 pub(crate) struct EditorSyntaxService {
     inner: Mutex<SyntaxCacheInner>,
@@ -47,6 +49,7 @@ struct SyntaxCacheInner {
     document_id: Option<DocumentId>,
     revision: Revision,
     language: Language,
+    blocks: Arc<BlockHighlightsByOpener>,
     contexts: BTreeMap<u64, CodeContext>,
     focus_line: u64,
     builder: Option<SyntaxBuilderToken>,
@@ -55,6 +58,26 @@ struct SyntaxCacheInner {
 impl SyntaxCacheInner {
     fn contains_newer_revision(&self, document_id: DocumentId, revision: Revision) -> bool {
         self.document_id == Some(document_id) && self.revision > revision
+    }
+
+    fn prepare(&mut self, snapshot: &DocumentSnapshot, language: Language) -> bool {
+        if self.contains_newer_revision(snapshot.document_id(), snapshot.revision()) {
+            return false;
+        }
+        if self.document_id != Some(snapshot.document_id())
+            || self.revision != snapshot.revision()
+            || self.language != language
+        {
+            self.document_id = Some(snapshot.document_id());
+            self.revision = snapshot.revision();
+            self.language = language;
+            self.contexts.clear();
+            self.contexts.insert(0, CodeContext::default());
+            self.blocks = Arc::default();
+            self.focus_line = 0;
+            self.builder = None;
+        }
+        true
     }
 }
 
@@ -73,6 +96,7 @@ impl Default for EditorSyntaxService {
                 document_id: None,
                 revision: Revision::INITIAL,
                 language: Language::Org,
+                blocks: Default::default(),
                 contexts: BTreeMap::from([(0, CodeContext::default())]),
                 focus_line: 0,
                 builder: None,
@@ -81,7 +105,71 @@ impl Default for EditorSyntaxService {
     }
 }
 
+type BlockHighlightsByOpener = Mutex<BTreeMap<Option<ByteOffset>, Arc<CodeBlockHighlights>>>;
+
+/// A paint or background task keeps its own revision's captures until it finishes.
+pub(in crate::editor) struct EditorRowHighlighter<'a> {
+    path: &'a Path,
+    snapshot: &'a DocumentSnapshot,
+    blocks: Arc<BlockHighlightsByOpener>,
+}
+
+impl EditorRowHighlighter<'_> {
+    fn block_spans(
+        &self,
+        language: &str,
+        style: &EditorLineStyle,
+        start: ByteOffset,
+        len: usize,
+    ) -> Vec<CodeHighlightSpan> {
+        let header = style
+            .block
+            .as_ref()
+            .and_then(|block| block.body_line)
+            .map(|body_line| {
+                let opener = self.snapshot.line_of_byte(style.source_range.start) - body_line;
+                self.snapshot
+                    .line_range(LineIndex(opener))
+                    .expect("classified source block opener")
+            });
+        let highlights = self
+            .blocks
+            .lock()
+            .expect("editor block highlights poisoned")
+            .entry(header.map(|range| range.start))
+            .or_default()
+            .clone();
+        let offset = (start.0 - header.map_or(0, |range| range.end.0)) as usize;
+        highlights.row(language, offset..offset + len, || {
+            let body = match header {
+                Some(header) => source_block_body(self.snapshot, self.path, header.start)
+                    .expect("classified source block"),
+                None => ByteRange::new(0, self.snapshot.len_bytes()),
+            };
+            self.snapshot.copy_range(body)
+        })
+    }
+}
+
 impl EditorSyntaxService {
+    pub(in crate::editor) fn row_highlighter<'a>(
+        &self,
+        path: &'a Path,
+        snapshot: &'a DocumentSnapshot,
+    ) -> EditorRowHighlighter<'a> {
+        let mut cache = self.inner.lock().expect("editor syntax cache poisoned");
+        let blocks = if cache.prepare(snapshot, language(path)) {
+            cache.blocks.clone()
+        } else {
+            Arc::default()
+        };
+        EditorRowHighlighter {
+            path,
+            snapshot,
+            blocks,
+        }
+    }
+
     pub(super) fn invalidate_from(
         &self,
         document_id: DocumentId,
@@ -103,7 +191,8 @@ impl EditorSyntaxService {
             cache.contexts.entry(0).or_default();
             cache.focus_line = keep_through;
         }
-        if cache.revision != revision {
+        if cache.document_id != Some(document_id) || cache.revision != revision {
+            cache.blocks = Arc::default();
             cache.builder = None;
         }
         cache.document_id = Some(document_id);
@@ -113,6 +202,7 @@ impl EditorSyntaxService {
     pub(super) fn reset(&self) {
         let mut cache = self.inner.lock().expect("editor syntax cache poisoned");
         cache.document_id = None;
+        cache.blocks = Arc::default();
         cache.contexts.clear();
         cache.contexts.insert(0, CodeContext::default());
         cache.focus_line = 0;
@@ -129,23 +219,11 @@ impl EditorSyntaxService {
         let revision = snapshot.revision();
         let (start, mut context) = {
             let mut cache = self.inner.lock().expect("editor syntax cache poisoned");
-            if cache.contains_newer_revision(document_id, revision) {
+            if !cache.prepare(snapshot, language) {
                 // The caller can have passed ready_context_at before an edit arrived.
                 // Parse its old snapshot privately; never roll the shared cache back.
                 (0, CodeContext::default())
             } else {
-                if cache.document_id != Some(document_id)
-                    || cache.revision != revision
-                    || cache.language != language
-                {
-                    cache.document_id = Some(document_id);
-                    cache.revision = revision;
-                    cache.language = language;
-                    cache.contexts.clear();
-                    cache.contexts.insert(0, CodeContext::default());
-                    cache.focus_line = 0;
-                    cache.builder = None;
-                }
                 let (&start, checkpoint_context) = cache
                     .contexts
                     .range(..=first_line)
@@ -202,20 +280,8 @@ impl EditorSyntaxService {
     ) -> Option<CodeContext> {
         let ready = {
             let mut cache = self.inner.lock().expect("editor syntax cache poisoned");
-            if cache.contains_newer_revision(snapshot.document_id(), snapshot.revision()) {
+            if !cache.prepare(snapshot, language) {
                 return None;
-            }
-            if cache.document_id != Some(snapshot.document_id())
-                || cache.revision != snapshot.revision()
-                || cache.language != language
-            {
-                cache.document_id = Some(snapshot.document_id());
-                cache.revision = snapshot.revision();
-                cache.language = language;
-                cache.contexts.clear();
-                cache.contexts.insert(0, CodeContext::default());
-                cache.focus_line = 0;
-                cache.builder = None;
             }
             let seed = cache
                 .contexts
@@ -614,6 +680,32 @@ fn classification_prefix(text: &str) -> &str {
         end -= 1;
     }
     &text[..end]
+}
+
+/// Locate the original body bytes with the same delimiter rules used to classify editor rows.
+pub(super) fn source_block_body(
+    snapshot: &DocumentSnapshot,
+    path: &Path,
+    opener: ByteOffset,
+) -> Option<ByteRange> {
+    let mut lines = LineCursor::within(snapshot, ByteRange::new(opener.0, snapshot.len_bytes()))?;
+    let opening = lines.next_line()?;
+    let start = opening.range.end.0;
+    let language = language(path);
+    let mut context = CodeContext::default();
+    code_boundary(language, &opening.text, &mut context);
+    if !matches!(
+        context.block_kind,
+        Some(EditorBlockKind::Source | EditorBlockKind::MarkdownFence)
+    ) {
+        return None;
+    }
+    while let Some(line) = lines.next_line() {
+        if code_boundary(language, &line.text, &mut context) {
+            return Some(ByteRange::new(start, line.range.start.0));
+        }
+    }
+    Some(ByteRange::new(start, snapshot.len_bytes()))
 }
 
 fn classify_line(language: Language, text: &str, code: &mut CodeContext) -> EditorStyleId {

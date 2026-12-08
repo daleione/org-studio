@@ -1,8 +1,31 @@
 mod navigation;
 pub(crate) use navigation::{NavigationColors, navigation_colors};
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum JsonPalette {
+    Light,
+    Dark,
+}
+
+impl JsonPalette {
+    pub(crate) fn color(self, token: crate::syntax_highlighting::JsonToken) -> u32 {
+        use crate::syntax_highlighting::JsonToken;
+        let (light, dark) = match token {
+            JsonToken::Key => (0xc12e74, 0xfd9fca),
+            JsonToken::String => (0x197854, 0x88dfaf),
+            JsonToken::Number => (0xb45218, 0xffac70),
+            JsonToken::Constant => (0x804692, 0xdbb8f6),
+        };
+        match self {
+            Self::Light => light,
+            Self::Dark => dark,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Theme {
+    pub(crate) json: JsonPalette,
     pub search_current: u32,
     pub search_match: u32,
     // Surface hierarchy: window chrome, document body, panels, popovers and
@@ -83,6 +106,7 @@ pub struct Theme {
 // assets only define the core Org faces, so the remaining editor faces extend
 // the same red/orange/green/blue vocabulary.
 pub static ORG_STUDIO_LIGHT: Theme = Theme {
+    json: JsonPalette::Light,
     search_current: 0xe6a00088,
     search_match: 0xe6cc0044,
     window_background: 0xffffff,
@@ -160,6 +184,7 @@ pub static ORG_STUDIO_LIGHT: Theme = Theme {
 // single blue accent. Semantic faces reuse the accent/status vocabulary so no
 // face needs its own bespoke dark constant.
 pub static ORG_STUDIO_DARK: Theme = Theme {
+    json: JsonPalette::Dark,
     search_current: 0x66b3ff66,
     search_match: 0x4da3ff33,
     window_background: 0x0f1823,

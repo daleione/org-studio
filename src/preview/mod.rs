@@ -14,7 +14,7 @@ mod loading;
 use reading_panel::math;
 mod view;
 pub(crate) use crate::document::DocumentFormat;
-pub(crate) use crate::syntax_highlighting::{CodeHighlightKind, CodeHighlightSpan, highlight_code};
+pub(crate) use crate::syntax_highlighting::{CodeHighlightKind, CodeHighlightSpan};
 pub(crate) use action::{
     CopyFeedbackState, PendingPreviewAction, PreviewAction, PreviewActionIdentity,
     PreviewActionTarget, PreviewActionVisualState,
