@@ -595,8 +595,7 @@ fn make_table(
         return Err("Table has no cells".into());
     }
     for row in &mut rows {
-        row.cells.resize(columns, String::new());
-        row.separator_alignments.resize(columns, (false, false));
+        row.resize(columns);
     }
     let data_rows = rows
         .iter()
@@ -773,12 +772,20 @@ pub(in crate::editor) fn recalculate_marked_row_on_navigation(
             .ok_or("TBLFM row disappeared after recalculation")?;
     let aligned = align_table(&temporary, &context, newline, navigation)
         .ok_or("TBLFM row could not be aligned after recalculation")?;
-    if aligned.range.start != calculated.range.start {
+    let start = calculated.range.start.0;
+    if aligned.range.start.0 < start
+        || aligned.range.end.0 > start + calculated.replacement.len() as u64
+    {
         return Err("TBLFM table moved during recalculation".into());
     }
+    let mut replacement = calculated.replacement;
+    replacement.replace_range(
+        (aligned.range.start.0 - start) as usize..(aligned.range.end.0 - start) as usize,
+        &aligned.replacement,
+    );
     Ok(Some(TableAlignment {
         range: calculated.range,
-        replacement: aligned.replacement,
+        replacement,
         caret: aligned.caret,
     }))
 }

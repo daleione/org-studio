@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::{cell_projection, project_runs, slice_text_runs, syntax};
-use crate::editor::org_commands::TableColumns;
+use crate::editor::org_commands::{TableColumns, TableStructure};
 use crate::{
     document::{
         DocumentFormat, DocumentSnapshot, LineIndex, Revision, RevisionDelta, TextSnapshot, table,
@@ -45,13 +45,25 @@ impl TableGeometryCache {
         {
             return Some(columns.clone());
         }
-        let start = crate::editor::org_commands::table_start(snapshot, line.0, format)?;
         let columns = Arc::new(crate::editor::org_commands::table_columns(
-            snapshot, start, format,
+            snapshot, line.0, format,
         )?);
         self.columns
             .insert(columns.source_range.start.0, columns.clone());
         Some(columns)
+    }
+
+    pub(in crate::editor) fn display_columns(
+        &mut self,
+        snapshot: &DocumentSnapshot,
+        line: LineIndex,
+        format: DocumentFormat,
+        style: crate::settings::EditorTableStyle,
+    ) -> Option<Arc<TableColumns>> {
+        let columns = self.columns(snapshot, line, format)?;
+        (style == crate::settings::EditorTableStyle::Source
+            || columns.structure == TableStructure::Grid)
+            .then_some(columns)
     }
 
     pub(in crate::editor) fn measure(
@@ -156,7 +168,7 @@ impl TableColumnMetrics {
             let range = snapshot
                 .line_content_range(LineIndex(line))
                 .expect("table line exists");
-            let text = snapshot.copy_range(range).replace('\t', "    ");
+            let text = crate::editor::layout_map::expand_tabs(snapshot.copy_range(range)).text;
             let row = table::parse_line(&text, columns.format);
             if row.separator {
                 for (width, cell) in raw_widths.iter_mut().zip(row.cells) {

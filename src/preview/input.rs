@@ -59,6 +59,24 @@ pub(crate) fn preview_input() -> (Arc<CommandRegistry>, KeyboardRouter, ContextS
 
 pub(crate) fn document_input() -> (Arc<CommandRegistry>, KeyboardRouter, ContextSet) {
     let mut builder = CommandRegistryBuilder::default();
+    let title = crate::i18n::Language::English.text("editor.table.style");
+    builder
+        .register_builtin(BuiltinCommandSpec {
+            name: super::TABLE_STYLE_COMMAND.into(),
+            aliases: &["table-style"],
+            title,
+            description: title,
+            command: BuiltinCommand::SelectEditorTableStyle,
+            role: CommandRole::Action,
+            argument_spec: ArgumentSpec::None,
+            repeat: RepeatPolicy::Never,
+            undo: UndoPolicy::None,
+            availability: Availability::FocusedView,
+            side_effect: SideEffectClass::Configuration,
+            required_capabilities: CapabilitySet::CONFIGURATION,
+            redaction: RedactionPolicy::None,
+        })
+        .expect("table style command registration");
     for spec in crate::command::TABLE_COMMANDS {
         builder
             .register_builtin(BuiltinCommandSpec {

@@ -98,33 +98,24 @@ impl SemanticEditor {
             return None;
         }
         let parsed = source_table::parse_line(&text, format);
-        let header = org_commands::table_start(&snapshot, row.line.0, format) == Some(row.line.0)
-            && snapshot
-                .line_content_range(LineIndex(row.line.0 + 1))
-                .ok()
-                .is_some_and(|range| {
-                    let next = snapshot.copy_range(range);
-                    source_table::is_table_row(&next, format) && source_table::is_separator(&next)
-                });
-        let delimiters = row.table_layout.as_ref().map(|table| {
-            table
-                .fragments
-                .iter()
-                .filter(|fragment| fragment.delimiter)
-                .collect::<Vec<_>>()
-        });
+        let header = self
+            .table_columns(&snapshot, row.line, format)?
+            .is_header(range.start);
+        let mut delimiters = row
+            .table_layout
+            .as_ref()
+            .map(|table| table.delimiters().peekable());
         for (column, cell) in parsed.cells.iter().enumerate() {
             let start = row.display.source_to_display(cell.raw_range.start);
             let end = row.display.source_to_display(cell.raw_range.end);
-            let (left, right, top, height) = if let Some(table) = &row.table_layout {
-                let delimiters = delimiters.as_ref()?;
-                let left = delimiters.get(column)?;
-                let right = delimiters.get(column + 1)?;
+            let (left, right, top, height) = if let Some(delimiters) = &mut delimiters {
+                let left = delimiters.next()?;
+                let right = delimiters.peek()?;
                 (
                     left.x + left.width,
                     right.x,
-                    row.origin_y,
-                    row.line_height * table.visual_rows,
+                    row.visible_top,
+                    row.visible_bottom - row.visible_top,
                 )
             } else {
                 let (left, right) = row.positions_for_display_range(start..end)?;
@@ -192,7 +183,7 @@ impl SemanticEditor {
             let button = Bounds::new(
                 point(
                     row.text_origin_x + right - inset - button_width,
-                    top.max(row.visible_top),
+                    top.max(row.origin_y).max(row.visible_top),
                 ),
                 size(button_width, row.line_height),
             );

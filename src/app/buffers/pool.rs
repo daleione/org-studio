@@ -58,6 +58,15 @@ impl WorkspaceWindow {
         self.activate_buffer(id, cx);
     }
 
+    pub(in crate::app) fn open_documents(
+        &self,
+    ) -> impl Iterator<Item = &crate::app::ReadyDocument> {
+        self.state
+            .ready()
+            .into_iter()
+            .chain(self.buffers.parked.iter().map(|parked| &parked.document))
+    }
+
     /// Prepare retained view entities without changing the active document,
     /// navigation history, subscriptions, focus, or undo state.
     pub(crate) fn overview_document_for_paint(

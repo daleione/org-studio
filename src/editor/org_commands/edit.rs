@@ -38,8 +38,7 @@ impl EditableTable {
             return None;
         }
         for row in &mut rows {
-            row.cells.resize(columns, String::new());
-            row.separator_alignments.resize(columns, (false, false));
+            row.resize(columns);
         }
         let mut formula_lines = Vec::new();
         let mut formula_end = end;
@@ -205,7 +204,7 @@ impl EditableTable {
             indent: self.rows[self.row].indent.clone(),
             cells: vec![String::new(); self.columns],
             separator,
-            separator_alignments: vec![(false, false); self.columns],
+            separator_alignments: vec![SeparatorAlignment::default(); self.columns],
         }
     }
 
@@ -255,7 +254,8 @@ impl EditableTable {
             TableEdit::InsertColumn => {
                 for row in &mut self.rows {
                     row.cells.insert(self.column, String::new());
-                    row.separator_alignments.insert(self.column, (false, false));
+                    row.separator_alignments
+                        .insert(self.column, SeparatorAlignment::default());
                 }
                 self.columns += 1;
                 self.character = 0;
@@ -499,6 +499,7 @@ mod tests {
                 assert_eq!(
                     parse_source_row(output.lines().nth(1).unwrap(), format).separator_alignments,
                     [(true, false), (false, true), (true, true)]
+                        .map(|(left, right)| SeparatorAlignment { left, right })
                 );
             }
             let (output, caret) = apply(&output, literal, extension, TableEdit::InsertColumn);

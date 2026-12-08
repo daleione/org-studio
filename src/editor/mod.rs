@@ -302,6 +302,13 @@ impl HitRow {
         })
     }
 
+    fn pointer_display_index(&self, position: gpui::Point<Pixels>) -> usize {
+        self.table_layout.as_ref().map_or_else(
+            || self.closest_display_index(position),
+            |table| table.pointer_index(&self.display.text, position, self.line_height),
+        )
+    }
+
     pub(super) fn closest_display_index(&self, position: Point<Pixels>) -> usize {
         self.table_layout.as_ref().map_or_else(
             || {
@@ -652,6 +659,7 @@ pub struct SemanticEditor {
     syntax_service: Arc<syntax::EditorSyntaxService>,
     layout_anchor: Option<RevisionRange>,
     shape_cache: HashMap<ShapeKey, Arc<WrappedLine>>,
+    table_style: crate::settings::EditorTableStyle,
     table_geometry_cache: RefCell<TableGeometryCache>,
     scroll_y: f32,
     /// The user is pinned to the document end. This is intentionally separate
@@ -1241,6 +1249,7 @@ impl SemanticEditor {
             syntax_service,
             layout_anchor: None,
             shape_cache: HashMap::with_capacity(128),
+            table_style: Default::default(),
             table_geometry_cache: RefCell::new(TableGeometryCache::default()),
             scroll_y: 0.0,
             scroll_at_end: false,
@@ -1333,6 +1342,31 @@ impl SemanticEditor {
             self.shape_cache.clear();
             cx.notify();
         }
+    }
+
+    pub(crate) fn set_table_style(
+        &mut self,
+        style: crate::settings::EditorTableStyle,
+        cx: &mut Context<Self>,
+    ) {
+        if self.table_style == style {
+            return;
+        }
+        self.cancel_table_resize(cx);
+        self.dismiss_table_actions(cx);
+        self.finish_fold_animation();
+        let viewport_height = self
+            .viewport
+            .map_or(0., |viewport| f32::from(viewport.size.height));
+        let anchor = self.layout_scroll_anchor(viewport_height);
+        self.table_style = style;
+        self.display_map.invalidate_layout();
+        self.restore_layout_scroll(anchor, viewport_height, true);
+        self.hit_rows = Arc::from([]);
+        self.minimap.cancel_layout_preparation();
+        self.minimap.invalidate_raster();
+        self.layout_reflow_pending = true;
+        cx.notify();
     }
 
     pub(crate) fn content_font_size(&self) -> crate::typography::ContentFontSize {

@@ -576,6 +576,29 @@ fn drag_changes_only_the_left_column_and_tab_preserves_manual_padding(cx: &mut T
 }
 
 #[gpui::test]
+fn minimap_keeps_its_frame_during_a_column_drag_and_redraws_on_release(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (editor, view) = fixture(cx, "org");
+    editor.update(view, |editor, cx| editor.set_minimap(true, Some(160), cx));
+    view.run_until_parked();
+    let image = |cx: &App| editor.read(cx).minimap.active_frame().unwrap().raster.image;
+    let before = view.read(image);
+    let start = boundary(&editor, view, 2, 0);
+    start_drag(view, start, -72.);
+    assert!(Arc::ptr_eq(&before, &view.read(image)));
+    view.simulate_mouse_up(
+        gpui::point(start.x - px(72.), start.y),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    view.run_until_parked();
+    assert_ne!(
+        before.as_bytes(0).unwrap(),
+        view.read(image).as_bytes(0).unwrap()
+    );
+}
+
+#[gpui::test]
 fn dragging_a_viewport_fitted_table_preserves_other_columns_on_release(cx: &mut TestAppContext) {
     cx.update(init);
     for extension in ["org", "md"] {
@@ -760,6 +783,9 @@ fn resize_preserves_source_and_undo_and_reopens_unaligned_tables_as_source(
 
             let reopened = cx.new(|_| DocumentSession::from_utf8(path.clone(), saved).unwrap());
             let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(reopened, cx));
+            editor.update(view, |editor, cx| {
+                editor.set_table_style(crate::settings::EditorTableStyle::Source, cx)
+            });
             editor.update(view, |editor, cx| editor.set_minimap(false, None, cx));
             view.simulate_resize(gpui::size(px(900.), px(500.)));
             view.run_until_parked();

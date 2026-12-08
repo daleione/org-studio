@@ -41,8 +41,39 @@ pub(crate) struct ParsedTableCell {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ParsedTableLine {
+    pub(crate) opening_pipe: bool,
+    pub(crate) closing_pipe: bool,
     pub(crate) separator: bool,
     pub(crate) cells: Vec<ParsedTableCell>,
+}
+
+impl ParsedTableLine {
+    pub(crate) fn column_at(&self, local: usize) -> usize {
+        self.cells
+            .iter()
+            .position(|cell| local <= cell.raw_range.end)
+            .unwrap_or(self.cells.len().saturating_sub(1))
+    }
+
+    pub(crate) fn position_at(&self, text: &str, local: usize) -> (usize, usize) {
+        let column = self.column_at(local);
+        let character = self.cells.get(column).map_or(0, |cell| {
+            let byte = local.clamp(cell.text_range.start, cell.text_range.end);
+            text[cell.text_range.start..byte].chars().count()
+        });
+        (column, character)
+    }
+
+    pub(crate) fn complete(&self, text: &str, columns: usize) -> bool {
+        self.opening_pipe
+            && self.closing_pipe
+            && self.cells.len() == columns
+            && (!self.separator
+                || self
+                    .cells
+                    .iter()
+                    .all(|cell| text[cell.raw_range.clone()].contains('-')))
+    }
 }
 
 pub(crate) fn is_separator(source: &str) -> bool {
@@ -72,38 +103,30 @@ pub(crate) fn parse_line(source: &str, format: DocumentFormat) -> ParsedTableLin
     let trimmed_start = source.len() - source.trim_start().len();
     let trimmed_end = source.trim_end().len();
     let separator = is_separator(source);
-    if trimmed_start >= trimmed_end {
-        return ParsedTableLine {
-            separator,
-            cells: Vec::new(),
-        };
-    }
-
-    let mut inner_start = trimmed_start;
-    let mut inner_end = trimmed_end;
-    if source[inner_start..inner_end].starts_with('|') {
-        inner_start += 1;
-    }
-    if source[inner_start..inner_end].ends_with('|') {
-        inner_end -= 1;
-    }
-    let inner = &source[inner_start..inner_end];
+    let delimiters = cell_delimiters(source, format, separator);
+    let opening_pipe = delimiters.first() == Some(&(trimmed_start, '|'));
+    let inner_start = trimmed_start + usize::from(opening_pipe);
+    let closing_pipe = delimiters
+        .last()
+        .is_some_and(|&(i, ch)| ch == '|' && i >= inner_start && i + 1 == trimmed_end);
+    let inner_end = trimmed_end.saturating_sub(usize::from(closing_pipe));
     let mut cells = Vec::new();
-    let mut start = 0usize;
-    for (end, delimiter) in cell_delimiters(inner, format, separator) {
-        cells.push(parsed_cell(
-            source,
-            inner_start + start..inner_start + end,
-            separator,
-        ));
-        start = end + delimiter.len_utf8();
+    if trimmed_start < trimmed_end {
+        let mut start = inner_start;
+        for (offset, _) in delimiters {
+            if offset >= inner_start && offset < inner_end {
+                cells.push(parsed_cell(source, start..offset, separator));
+                start = offset + 1;
+            }
+        }
+        cells.push(parsed_cell(source, start..inner_end, separator));
     }
-    cells.push(parsed_cell(
-        source,
-        inner_start + start..inner_end,
+    ParsedTableLine {
+        opening_pipe,
+        closing_pipe,
         separator,
-    ));
-    ParsedTableLine { separator, cells }
+        cells,
+    }
 }
 
 pub(crate) fn delimiter_offsets(source: &str, format: DocumentFormat) -> Vec<usize> {
@@ -111,6 +134,19 @@ pub(crate) fn delimiter_offsets(source: &str, format: DocumentFormat) -> Vec<usi
         .into_iter()
         .map(|(offset, _)| offset)
         .collect()
+}
+
+/// Caret stops for a rendered field. An empty padded field has one insertion point.
+pub(crate) fn editable_range(text: &str, range: Range<usize>) -> Range<usize> {
+    let raw = &text[range.clone()];
+    let trimmed = raw.trim();
+    let start = range.start
+        + if trimmed.is_empty() {
+            raw.chars().next().map_or(0, char::len_utf8)
+        } else {
+            raw.len() - raw.trim_start().len()
+        };
+    start..start + trimmed.len()
 }
 
 fn parsed_cell(source: &str, raw_range: Range<usize>, separator: bool) -> ParsedTableCell {
@@ -130,18 +166,8 @@ fn parsed_cell(source: &str, raw_range: Range<usize>, separator: bool) -> Parsed
     let leading = raw.len() - raw.trim_start().len();
     let trailing = raw.len() - raw.trim_end().len();
     let content_start = raw_range.start + leading;
-    let content_end = raw_range.end - trailing;
-    // A cell whose content is entirely whitespace (for example a freshly
-    // appended empty table row) trims down to nothing, which would produce an
-    // inverted range like `9..1`. Callers slice and clamp on this range, so
-    // keep it well-formed: an empty range at the start of the content area.
-    let text_range = if content_start <= content_end {
-        content_start..content_end
-    } else {
-        content_start..content_start
-    };
     ParsedTableCell {
-        text_range,
+        text_range: content_start..content_start + marker.len(),
         raw_range,
         align_right: leading > trailing,
         separator_alignment: SeparatorAlignment::default(),
@@ -221,7 +247,7 @@ fn org_literal_span_end(source: &str, start: usize, marker: char) -> Option<usiz
         || source[..start]
             .chars()
             .next_back()
-            .is_some_and(char::is_whitespace);
+            .is_some_and(|ch| ch.is_whitespace() || ch == '|');
     let content = &source[start + marker.len_utf8()..];
     if !opener_follows_boundary || content.chars().next().is_none_or(char::is_whitespace) {
         return None;

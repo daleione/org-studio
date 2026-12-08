@@ -22,7 +22,7 @@ pub(super) use style::{
 
 pub(super) use spans::{
     EditorColorToken, EditorSemanticSpan, apply_swatch_text, emphasize_inline_delimiters,
-    link_accent, org_tag_ranges, runs_from_spans, semantic_spans,
+    link_accent, org_tag_ranges, runs_from_spans, semantic_spans, semantic_spans_for_row,
 };
 
 const MAX_CLASSIFICATION_BYTES: u64 = 4 * 1024;

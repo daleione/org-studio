@@ -257,6 +257,7 @@ impl WorkspaceWindow {
             ),
             minimap_width: crate::settings::initial_minimap_width(preview_settings.minimap_width),
             minimap_resize_preview: None,
+            editor_table_style: preview_settings.editor_table_style,
             reading_style: benchmark_reading_style.unwrap_or(preview_settings.reading_style),
             theme_mode: preview_settings.theme_mode,
             status: crate::app::status_line::StatusLineHost::new(preview_settings.status_line),
@@ -320,26 +321,21 @@ impl WorkspaceWindow {
         soft_wrap: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Entity<crate::editor::SemanticEditor> {
-        let session = ready.session.clone();
-        let editor_syntax = ready.editor_syntax.clone();
-        let minimap_visible = self.minimap_visible;
-        let minimap_width = self.minimap_width;
-        let content_font_size = *self.content_font_sizes.get(pane);
-        let language = self.language;
-        cx.new(move |cx| {
+        cx.new(|cx| {
             let mut editor = crate::editor::SemanticEditor::new_with_syntax_service(
-                session,
+                ready.session.clone(),
                 false,
-                editor_syntax,
+                ready.editor_syntax.clone(),
                 cx,
             );
-            editor.set_ui_language(language, cx);
-            editor.set_content_font_size(content_font_size, cx);
+            editor.set_table_style(self.editor_table_style, cx);
+            editor.set_ui_language(self.language, cx);
+            editor.set_content_font_size(*self.content_font_sizes.get(pane), cx);
             editor.set_bottom_overlay_clearance(ui_size(
                 crate::app::status_line::FLOATING_STATUS_CLEARANCE,
             ));
             editor.set_soft_wrap(soft_wrap, cx);
-            editor.set_minimap(minimap_visible, minimap_width, cx);
+            editor.set_minimap(self.minimap_visible, self.minimap_width, cx);
             editor
         })
     }
@@ -496,6 +492,7 @@ impl WorkspaceWindow {
             minimap_thumb_visibility: self.minimap_thumb_visibility,
             minimap_width: self.minimap_width,
             sidebar_width: self.file_manager.sidebar_width(),
+            editor_table_style: self.editor_table_style,
             reading_style: self.reading_style,
             theme_mode: self.theme_mode,
             status_line: self.status.settings(),
@@ -534,7 +531,10 @@ impl WorkspaceWindow {
                     editor.update(cx, |editor, cx| editor.set_ui_language(language, cx));
                 }
             }
-            cx.set_menus(crate::app::application_menus(language));
+            cx.set_menus(crate::app::application_menus(
+                language,
+                self.editor_table_style,
+            ));
             self.export.clear_status();
             self.save_preview_settings();
             cx.notify();
@@ -590,6 +590,29 @@ impl WorkspaceWindow {
                 editor.set_minimap(self.minimap_visible, self.minimap_width, cx)
             });
         }
+    }
+
+    pub(crate) fn select_editor_table_style(
+        &mut self,
+        style: crate::settings::EditorTableStyle,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor_table_style == style {
+            return;
+        }
+        self.editor_table_style = style;
+        cx.set_menus(crate::app::application_menus(self.language, style));
+        for document in self.open_documents() {
+            for editor in [&document.editors.left, &document.editors.right]
+                .into_iter()
+                .flatten()
+            {
+                editor.update(cx, |editor, cx| editor.set_table_style(style, cx));
+            }
+        }
+        self.invalidate_file_overview_frames(cx);
+        self.save_preview_settings();
+        cx.notify();
     }
 
     pub fn minimap_visible(&self) -> bool {

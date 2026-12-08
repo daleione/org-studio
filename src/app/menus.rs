@@ -1,3 +1,4 @@
+use crate::settings::EditorTableStyle;
 use crate::{
     editor::{Copy, Cut, Paste, Redo, SelectAll, Undo},
     preview::{
@@ -9,7 +10,14 @@ use crate::{
 };
 use gpui::{Menu, MenuItem, SystemMenuType};
 
-pub fn application_menus(language: crate::i18n::Language) -> Vec<Menu> {
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = org_studio, no_json)]
+pub(super) struct SetTableStyle(pub(super) EditorTableStyle);
+
+pub fn application_menus(
+    language: crate::i18n::Language,
+    table_style: EditorTableStyle,
+) -> Vec<Menu> {
     let t = |zh, en| match language {
         crate::i18n::Language::Chinese => zh,
         crate::i18n::Language::English => en,
@@ -69,6 +77,12 @@ pub fn application_menus(language: crate::i18n::Language) -> Vec<Menu> {
             MenuItem::action(t("分屏", "Split"), ShowSplit),
             MenuItem::separator(),
             MenuItem::action(t("自动换行", "Toggle Soft Wrap"), ToggleSoftWrap),
+            MenuItem::submenu(Menu::new(language.text("editor.table.style")).items(
+                EditorTableStyle::ALL.map(|style| {
+                    MenuItem::action(language.text(style.label_key()), SetTableStyle(style))
+                        .checked(table_style == style)
+                }),
+            )),
             MenuItem::action(t("侧边栏", "Toggle Sidebar"), ToggleSidebar),
             MenuItem::action(language.text("files.focus"), crate::preview::FocusFiles),
             MenuItem::action(t("缩略图", "Toggle Minimap"), ToggleMinimap),

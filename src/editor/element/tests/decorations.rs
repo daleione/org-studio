@@ -437,6 +437,7 @@ fn compressed_table_rule_caret_keeps_the_original_glyph_origin(cx: &mut TestAppC
     let source = "| Name | Notes |\n|------+-------|\n| Fir | Amber cedar maple birch oak willow chestnut elm |\n";
     let (editor, view) = caret_editor(cx, source);
     editor.update(view, |editor, cx| {
+        editor.set_table_style(crate::settings::EditorTableStyle::Source, cx);
         assert!(editor.align_table_at_selection(cx))
     });
     view.simulate_resize(size(px(420.), px(700.)));

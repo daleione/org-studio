@@ -1,4 +1,7 @@
 {
+  "editor.table.style": "Editor Table Appearance",
+  "editor.table.ruled": "Ruled Table",
+  "editor.table.source": "Source Characters",
   "buffer.review.title_save": "Save your work",
   "buffer.review.title_close": "Save changes?",
   "buffer.review.title_quit": "Save changes before quitting?",

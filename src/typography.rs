@@ -194,7 +194,7 @@ pub(crate) fn ui_size(default: f32) -> f32 {
     fonts().ui_size(default)
 }
 
-pub(crate) fn cosmic_family(family: &'static str) -> cosmic_text::Family<'static> {
+pub(crate) fn cosmic_family(family: &str) -> cosmic_text::Family<'_> {
     match normalize_family(family) {
         SYSTEM_FONT_FAMILY => cosmic_text::Family::SansSerif,
         family => cosmic_text::Family::Name(family),

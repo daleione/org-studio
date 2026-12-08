@@ -141,6 +141,9 @@ impl WorkspaceWindow {
             CommandImplementation::Builtin(BuiltinCommand::AlignTables) => {
                 self.start_table_alignment(crate::command::TableScope::Current, cx)
             }
+            CommandImplementation::Builtin(BuiltinCommand::SelectEditorTableStyle) => {
+                self.prompt_command("table-style ", cx)
+            }
             CommandImplementation::Builtin(BuiltinCommand::RecalculateTable) => {
                 if self.content_route == ContentRoute::Document
                     && self.document_workspace.active_surface() == crate::app::PaneSurface::Editor

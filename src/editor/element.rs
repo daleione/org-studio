@@ -27,6 +27,7 @@ mod inline_images;
 mod minimap;
 mod minimap_layout;
 mod minimap_raster;
+mod minimap_table;
 mod paint;
 mod plots;
 mod prepaint;
@@ -34,6 +35,7 @@ mod quads;
 mod rows;
 mod scroll;
 mod state;
+mod table;
 mod text;
 
 use std::sync::Arc;

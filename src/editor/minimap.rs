@@ -14,7 +14,7 @@ use crate::document::{ByteRange, Revision, TextSnapshot};
 
 mod text;
 pub(super) use text::{
-    RichSpanBudget, TableRowGeometry, TextRow, rasterize_text_rows, rich_span_degraded_rows,
+    RasterTable, RichSpanBudget, TextRow, rasterize_text_rows, rich_span_degraded_rows,
 };
 
 pub(super) const DEFAULT_WIDTH: f32 = 96.0;
@@ -227,6 +227,15 @@ pub(super) struct RasterSourceRow {
     pub(super) text_range: Option<(u32, Option<u32>)>,
 }
 
+impl RasterSourceRow {
+    /// The horizontal raster budget applies independently at each measured wrap start.
+    pub(super) fn text_prefix(self) -> Option<std::ops::Range<usize>> {
+        let (start, end) = self.text_range?;
+        let end = start.saturating_add(1024).min(end.unwrap_or(u32::MAX));
+        Some(start as usize..end as usize)
+    }
+}
+
 pub(super) fn fill_visual_rows(
     raster_lines: &mut [Option<RasterSourceRow>],
     line: u64,
@@ -341,6 +350,7 @@ pub(super) struct PreparedLayoutKey {
     pub(super) inline_images: bool,
     pub(super) inline_image_overrides: Arc<[(u64, bool)]>,
     pub(super) inline_image_resource_generation: u64,
+    pub(super) table_style: crate::settings::EditorTableStyle,
     pub(super) table_layout_revision: u64,
 }
 
@@ -940,6 +950,7 @@ impl EditorMinimapTelemetry {
 }
 
 pub(super) struct EditorMinimapHost {
+    pub(super) table_cache: Arc<std::sync::Mutex<super::table_layout::TableGeometryCache>>,
     pub(super) visible: bool,
     pub(super) reveal: f32,
     pub(super) width: f32,
@@ -967,6 +978,7 @@ pub(super) struct EditorMinimapHost {
 impl Default for EditorMinimapHost {
     fn default() -> Self {
         Self {
+            table_cache: Default::default(),
             visible: true,
             reveal: 1.0,
             width: DEFAULT_WIDTH,

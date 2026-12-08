@@ -5,6 +5,7 @@ use crate::{
     document::DocumentFormat,
     i18n::Language,
     preview::*,
+    settings::EditorTableStyle,
 };
 use std::ops::Range;
 
@@ -16,9 +17,15 @@ pub(super) struct Entry {
     pub key: CommandKey,
     pub input: String,
     pub description: String,
-    pub scope: Option<TableScope>,
+    pub argument: Option<TableArgument>,
     names: Vec<String>,
     qualified_input: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TableArgument {
+    Scope(TableScope),
+    Style(EditorTableStyle),
 }
 
 impl Entry {
@@ -26,7 +33,7 @@ impl Entry {
         command: &'a CommandDescriptor,
         input: &str,
         description: impl Into<String>,
-        scope: Option<TableScope>,
+        argument: Option<TableArgument>,
         labels: [&str; 2],
         extra_aliases: impl IntoIterator<Item = &'a str>,
     ) -> Self {
@@ -49,7 +56,7 @@ impl Entry {
             key: command.key,
             input: input.into(),
             description: description.into(),
-            scope,
+            argument,
             names,
             qualified_input: format!("{}{arguments}", command.name.as_str()),
         }
@@ -311,7 +318,7 @@ pub(super) fn entries(commands: &CommandRegistry, context: CatalogContext) -> Ve
             descriptor,
             input,
             description,
-            scope,
+            scope.map(TableArgument::Scope),
             if chinese { [zh, en] } else { [en, zh] },
             (input == "save").then_some("w"),
         ))
@@ -342,7 +349,24 @@ pub(super) fn entries(commands: &CommandRegistry, context: CatalogContext) -> Ve
                 [],
             ))
         });
-    standard.chain(org).collect()
+    let mut entries: Vec<_> = standard.chain(org).collect();
+    if let Some(descriptor) = commands
+        .key(TABLE_STYLE_COMMAND)
+        .and_then(|key| commands.descriptor(key))
+    {
+        entries.extend(EditorTableStyle::ALL.map(|style| {
+            let label = style.label_key();
+            Entry::new(
+                descriptor,
+                &format!("table-style {}", style.as_str()),
+                language.text(label),
+                Some(TableArgument::Style(style)),
+                [Language::Chinese.text(label), Language::English.text(label)],
+                [],
+            )
+        }));
+    }
+    entries
 }
 
 pub(super) fn normalize(query: &str) -> &str {
@@ -381,7 +405,11 @@ pub(super) fn table_entries(
 
 pub(super) fn candidates(all: &[Entry], query: &str, history: &[String]) -> Vec<Candidate> {
     profiling::scope!("CommandPalette::filter");
-    let query = normalize(query).to_ascii_lowercase();
+    let mut query = normalize(query)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    query.make_ascii_lowercase();
     let history_position = |entry: &Entry| {
         history
             .iter()
@@ -465,6 +493,15 @@ pub(super) fn validate(query: &str) -> Result<(), &'static str> {
         let args = words.collect::<Vec<_>>();
         if !matches!(args.as_slice(), [] | ["--all"] | ["--selection"]) {
             return Err("table-align [--all | --selection]");
+        }
+    } else if matches!(command, "table-style" | TABLE_STYLE_COMMAND) {
+        if words.next().is_some_and(|value| {
+            !EditorTableStyle::ALL
+                .iter()
+                .any(|style| style.as_str().starts_with(value))
+        }) || words.next().is_some()
+        {
+            return Err("table-style [ruled | source]");
         }
     } else if matches!(command, "table-sort" | "org-table-sort-lines") {
         sort_edit(&query)?;

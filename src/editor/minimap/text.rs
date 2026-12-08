@@ -1,6 +1,8 @@
 //! Minimap text styles, visibility and glyph rasterization.
 
-use crate::document::DocumentFormat;
+mod table;
+pub(in crate::editor) use table::RasterTable;
+
 use gpui::{FontWeight, RenderImage};
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
@@ -11,15 +13,12 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use unicode_width::UnicodeWidthStr;
 
 pub(in crate::editor) const MAX_RICH_SPANS_PER_ROW: usize = 64;
 pub(in crate::editor) const MAX_RICH_SPANS_PER_REQUEST: usize = 4_096;
 static RICH_SPAN_DEGRADED_ROWS: AtomicU64 = AtomicU64::new(0);
 
 pub(in crate::editor) struct TextRow {
-    pub(in crate::editor) reveal_ranges: Vec<std::ops::Range<usize>>,
-    pub(in crate::editor) display_options: crate::org_semantic::display::OrgDisplayOptions,
     pub(in crate::editor) text: String,
     pub(in crate::editor) font_role: crate::typography::FontRole,
     pub(in crate::editor) color: u32,
@@ -30,27 +29,6 @@ pub(in crate::editor) struct TextRow {
     pub(in crate::editor) block_background: Option<u32>,
     pub(in crate::editor) block_accent: Option<u32>,
     pub(in crate::editor) block_edge: Option<crate::editor::syntax::EditorBlockEdge>,
-    pub(in crate::editor) table: Option<TableRowGeometry>,
-}
-
-#[derive(Clone, Debug)]
-pub(in crate::editor) struct TableRowGeometry {
-    cell_widths: Arc<[usize]>,
-    pub(in crate::editor) format: DocumentFormat,
-}
-
-impl TableRowGeometry {
-    pub(in crate::editor) fn from_source(text: &str, format: DocumentFormat) -> Option<Self> {
-        let parsed = crate::document::table::parse_line(text, format);
-        (crate::document::table::delimiter_offsets(text, format).len() >= 2).then(|| Self {
-            cell_widths: parsed
-                .cells
-                .iter()
-                .map(|cell| UnicodeWidthStr::width(&text[cell.raw_range.clone()]))
-                .collect(),
-            format,
-        })
-    }
 }
 
 pub(in crate::editor) struct RasterizedRows {
@@ -148,6 +126,7 @@ pub(in crate::editor) fn rich_span_degraded_rows() -> u64 {
 #[allow(clippy::too_many_arguments)]
 pub(in crate::editor) fn rasterize_text_rows(
     rows: &[TextRow],
+    tables: impl IntoIterator<Item = RasterTable>,
     logical_width: usize,
     scale_factor: f32,
     density: crate::minimap::Density,
@@ -164,7 +143,6 @@ pub(in crate::editor) fn rasterize_text_rows(
     let height = (rows.len().max(1) as f32 * physical_line_height)
         .ceil()
         .max(1.0) as u32;
-    let mut pixels = vec![0_u8; width as usize * height as usize * 4];
     let lock_started = Instant::now();
     let lock_wait_span = tracing::info_span!("minimap_rasterizer_lock_wait").entered();
     let mut rasterizer = crate::minimap::text_rasterizer()
@@ -187,16 +165,15 @@ pub(in crate::editor) fn rasterize_text_rows(
         Metrics::new(density.font_px() * scale_factor, physical_line_height),
     );
     buffer.set_wrap(Wrap::None);
-    let space_advance = if rows.iter().any(|row| row.table.is_some()) {
-        buffer.set_text(" ", &table_attrs, Shaping::Advanced, None);
-        buffer.shape_until_scroll(font_system, false);
-        buffer
-            .layout_runs()
-            .next()
-            .map_or(density.font_px() * scale_factor * 0.6, |run| run.line_w)
-            .max(1.0)
-    } else {
-        0.0
+    buffer.set_size(Some(width as f32), Some(physical_line_height));
+    let mut canvas = RasterCanvas {
+        image: RgbaImage::new(width, height),
+        buffer,
+        font_system,
+        swash_cache,
+        line_height: physical_line_height,
+        font_size: density.font_px() * scale_factor,
+        scale_factor,
     };
     for (row, source) in rows.iter().enumerate() {
         if row.is_multiple_of(32) && epoch.load(Ordering::Relaxed) != expected_epoch {
@@ -204,10 +181,7 @@ pub(in crate::editor) fn rasterize_text_rows(
         }
         let origin_y = (row as f32 * physical_line_height).round() as i32;
         if let Some(background) = source.block_background {
-            crate::minimap::paint_text_pixels(
-                &mut pixels,
-                width as usize,
-                height as usize,
+            canvas.fill(
                 1,
                 origin_y,
                 width.saturating_sub(2),
@@ -227,10 +201,7 @@ pub(in crate::editor) fn rasterize_text_rows(
                 accent as u8,
                 0xb8,
             );
-            crate::minimap::paint_text_pixels(
-                &mut pixels,
-                width as usize,
-                height as usize,
+            canvas.fill(
                 1,
                 origin_y,
                 (1.0 * scale_factor).ceil() as u32,
@@ -244,10 +215,7 @@ pub(in crate::editor) fn rasterize_text_rows(
                         | crate::editor::syntax::EditorBlockEdge::Close
                 )
             ) {
-                crate::minimap::paint_text_pixels(
-                    &mut pixels,
-                    width as usize,
-                    height as usize,
+                canvas.fill(
                     1,
                     if source.block_edge == Some(crate::editor::syntax::EditorBlockEdge::Close) {
                         origin_y + physical_line_height.ceil() as i32 - 1
@@ -259,6 +227,9 @@ pub(in crate::editor) fn rasterize_text_rows(
                     accent,
                 );
             }
+        }
+        if source.text.is_empty() {
+            continue;
         }
         let attrs = if matches!(source.font_role, crate::typography::FontRole::Table) {
             &table_attrs
@@ -280,160 +251,86 @@ pub(in crate::editor) fn rasterize_text_rows(
             source.color as u8,
         );
         let origin_x = (source.indent * scale_factor).round() as i32;
-        if let Some(table) = &source.table {
-            for (range, x_units) in table_fragments(&source.text, table) {
-                let mut spans = slice_text_spans(&source.spans, &range);
-                let reveal = source
-                    .reveal_ranges
-                    .iter()
-                    .filter_map(|reveal| {
-                        let start = reveal.start.max(range.start);
-                        let end = reveal.end.min(range.end);
-                        (start < end).then(|| start - range.start..end - range.start)
-                    })
-                    .collect::<Vec<_>>();
-                let text = &source.text[range];
-                let entities = crate::editor::table_layout::cell_projection(
-                    text,
-                    table.format,
-                    None,
-                    source.display_options,
-                    &reveal,
-                );
-                if let Some(entities) = &entities {
-                    for span in &mut spans {
-                        span.bytes = entities.source_to_display(span.bytes.start)
-                            ..entities.source_to_display(span.bytes.end);
-                    }
-                    spans.retain(|span| !span.bytes.is_empty());
-                }
-                let text = entities
-                    .as_ref()
-                    .map_or(text, |entities| entities.text.as_str());
-                draw_minimap_text(
-                    &mut buffer,
-                    font_system,
-                    swash_cache,
-                    &mut pixels,
-                    width,
-                    height,
-                    physical_line_height,
-                    text,
-                    &spans,
+        if source.spans.is_empty() && source.font_role.cjk_family().is_none() {
+            canvas
+                .buffer
+                .set_text(&source.text, &base_attrs, Shaping::Advanced, None);
+        } else {
+            canvas.buffer.set_rich_text(
+                rich_text_segments(
+                    &source.text,
+                    &source.spans,
                     &base_attrs,
                     source.font_role.cjk_family(),
-                    base,
-                    origin_x + (x_units as f32 * space_advance).round() as i32,
-                    origin_y,
-                );
-            }
-        } else {
-            draw_minimap_text(
-                &mut buffer,
-                font_system,
-                swash_cache,
-                &mut pixels,
-                width,
-                height,
-                physical_line_height,
-                &source.text,
-                &source.spans,
+                ),
                 &base_attrs,
-                source.font_role.cjk_family(),
-                base,
-                origin_x,
-                origin_y,
+                Shaping::Advanced,
+                None,
             );
         }
+        canvas.draw_buffer(origin_x, origin_y, base);
     }
-    let image = RgbaImage::from_raw(width, height, pixels).expect("valid minimap image dimensions");
+    for table in tables {
+        if epoch.load(Ordering::Relaxed) != expected_epoch {
+            return None;
+        }
+        table.paint(&mut canvas);
+    }
     Some(RasterizedRows {
-        image: Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(image), 1))),
+        image: Arc::new(RenderImage::new(SmallVec::from_elem(
+            Frame::new(canvas.image),
+            1,
+        ))),
         rasterizer_lock_wait,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_minimap_text(
-    buffer: &mut cosmic_text::Buffer,
-    font_system: &mut cosmic_text::FontSystem,
-    swash_cache: &mut cosmic_text::SwashCache,
-    pixels: &mut [u8],
-    width: u32,
-    height: u32,
+struct RasterCanvas<'a> {
+    image: RgbaImage,
+    buffer: cosmic_text::Buffer,
+    font_system: &'a mut cosmic_text::FontSystem,
+    swash_cache: &'a mut cosmic_text::SwashCache,
     line_height: f32,
-    text: &str,
-    spans: &[TextSpan],
-    attrs: &cosmic_text::Attrs<'static>,
-    chinese_family: Option<&'static str>,
-    color: cosmic_text::Color,
-    origin_x: i32,
-    origin_y: i32,
-) {
-    use cosmic_text::Shaping;
+    font_size: f32,
+    scale_factor: f32,
+}
 
-    buffer.set_size(Some(width as f32), Some(line_height));
-    if spans.is_empty() && chinese_family.is_none() {
-        buffer.set_text(text, attrs, Shaping::Advanced, None);
-    } else {
-        buffer.set_rich_text(
-            rich_text_segments(text, spans, attrs, chinese_family),
-            attrs,
-            Shaping::Advanced,
-            None,
-        );
-    }
-    buffer.shape_until_scroll(font_system, false);
-    buffer.draw(font_system, swash_cache, color, |x, y, w, h, color| {
+impl RasterCanvas<'_> {
+    fn fill(&mut self, x: i32, y: i32, width: u32, height: u32, color: cosmic_text::Color) {
+        let (image_width, image_height) = self.image.dimensions();
         crate::minimap::paint_text_pixels(
-            pixels,
-            width as usize,
-            height as usize,
-            x + origin_x,
-            y + origin_y,
-            w,
-            h,
+            self.image.as_mut(),
+            image_width as usize,
+            image_height as usize,
+            x,
+            y,
+            width,
+            height,
             color,
         );
-    });
-}
-
-fn table_fragments(text: &str, table: &TableRowGeometry) -> Vec<(std::ops::Range<usize>, usize)> {
-    let delimiters = crate::document::table::delimiter_offsets(text, table.format);
-    let Some(&first) = delimiters.first() else {
-        return vec![(0..text.len(), 0)];
-    };
-    let mut fragments = Vec::with_capacity(delimiters.len() + usize::from(first > 0));
-    if first > 0 {
-        fragments.push((0..first, 0));
     }
-    let mut delimiter_x = UnicodeWidthStr::width(&text[..first]);
-    for (column, &start) in delimiters.iter().enumerate() {
-        let end = delimiters.get(column + 1).copied().unwrap_or(text.len());
-        fragments.push((start..end, delimiter_x));
-        if column + 1 < delimiters.len() {
-            delimiter_x += table.cell_widths.get(column).copied().unwrap_or(0) + 1;
-        }
-    }
-    fragments
-}
 
-fn slice_text_spans(spans: &[TextSpan], range: &std::ops::Range<usize>) -> Vec<TextSpan> {
-    spans
-        .iter()
-        .filter_map(|span| {
-            let start = span.bytes.start.max(range.start);
-            let end = span.bytes.end.min(range.end);
-            (start < end).then(|| TextSpan {
-                bytes: start - range.start..end - range.start,
-                color: span.color,
-                weight: span.weight,
-                italic: span.italic,
-                underline: span.underline,
-                strikethrough: span.strikethrough,
-            })
-        })
-        .collect()
+    fn draw_buffer(&mut self, origin_x: i32, origin_y: i32, color: cosmic_text::Color) {
+        let (width, height) = self.image.dimensions();
+        self.buffer.shape_until_scroll(self.font_system, false);
+        self.buffer.draw(
+            self.font_system,
+            self.swash_cache,
+            color,
+            |x, y, w, h, color| {
+                crate::minimap::paint_text_pixels(
+                    self.image.as_mut(),
+                    width as usize,
+                    height as usize,
+                    x + origin_x,
+                    y + origin_y,
+                    w,
+                    h,
+                    color,
+                );
+            },
+        );
+    }
 }
 
 fn cosmic_weight(weight: FontWeight) -> cosmic_text::Weight {

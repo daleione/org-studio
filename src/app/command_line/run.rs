@@ -114,13 +114,18 @@ impl WorkspaceWindow {
         if let Some(target) = target {
             self.navigate_to_source(target, cx);
             self.close_command_line(cx);
-        } else if let (CommandImplementation::Builtin(BuiltinCommand::AlignTables), Some(scope)) =
-            (implementation, entry.scope)
-        {
-            self.start_table_alignment(scope, cx);
         } else {
-            self.close_command_line(cx);
-            self.execute_command(implementation, PrefixArgument::None, window, cx);
+            match entry.argument {
+                Some(catalog::TableArgument::Scope(scope)) => self.start_table_alignment(scope, cx),
+                Some(catalog::TableArgument::Style(style)) => {
+                    self.close_command_line(cx);
+                    self.select_editor_table_style(style, cx);
+                }
+                None => {
+                    self.close_command_line(cx);
+                    self.execute_command(implementation, PrefixArgument::None, window, cx);
+                }
+            }
         }
     }
 

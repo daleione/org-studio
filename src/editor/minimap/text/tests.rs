@@ -1,32 +1,5 @@
 use super::*;
 
-fn table_delimiter_columns(text: &str, format: DocumentFormat) -> Vec<usize> {
-    let geometry = TableRowGeometry::from_source(text, format).unwrap();
-    table_fragments(text, &geometry)
-        .into_iter()
-        .filter_map(|(range, column)| {
-            matches!(text.as_bytes().get(range.start), Some(b'|' | b'+')).then_some(column)
-        })
-        .collect()
-}
-
-#[test]
-fn table_fragments_align_mixed_width_rows_in_logical_columns() {
-    assert_eq!(
-        table_delimiter_columns("| English | 中文    |", DocumentFormat::Org),
-        vec![0, 10, 20]
-    );
-    assert_eq!(
-        table_delimiter_columns("| 中文    | English |", DocumentFormat::Org),
-        vec![0, 10, 20]
-    );
-    assert_eq!(
-        table_delimiter_columns("|a| bbbb |", DocumentFormat::Org),
-        vec![0, 2, 9],
-        "an unaligned source row must keep its original logical delimiter positions"
-    );
-}
-
 fn semantic_span(byte: usize) -> crate::editor::syntax::EditorSemanticSpan {
     crate::editor::syntax::EditorSemanticSpan {
         bytes: byte..byte + 1,

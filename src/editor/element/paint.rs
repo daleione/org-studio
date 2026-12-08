@@ -247,26 +247,7 @@ pub(super) fn paint_frame(
                             let _ =
                                 frame.paint_image(preview.bounds, preview.image.clone(), window);
                         } else if let Some(table) = &row.hit.table_layout {
-                            for fragment in table.fragments.iter() {
-                                let repeats = if fragment.delimiter {
-                                    table.visual_rows
-                                } else {
-                                    1
-                                };
-                                for visual_row in 0..repeats {
-                                    let _ = crate::document_preview::paint_wrapped(
-                                        &fragment.layout,
-                                        &fragment.preview_runs,
-                                        point(
-                                            row.hit.text_origin_x + fragment.x,
-                                            row.hit.origin_y + row.hit.line_height * visual_row,
-                                        ),
-                                        row.hit.line_height,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }
+                            super::table::paint_table_row(table, &row.hit, theme, window, cx);
                         } else {
                             let _ = crate::document_preview::paint_wrapped(
                                 &row.hit.layout,

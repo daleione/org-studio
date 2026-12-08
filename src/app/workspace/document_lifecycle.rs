@@ -1,4 +1,3 @@
-use crate::typography::ui_size;
 use std::{
     path::PathBuf,
     sync::Arc,
@@ -635,47 +634,7 @@ impl WorkspaceWindow {
                 let session = cx.new(|_| session);
                 let editor_syntax = Arc::new(crate::editor::EditorSyntaxService::default());
                 self.editor_subscriptions.clear();
-                let minimap_visible = if cfg!(feature = "benchmarks") {
-                    std::env::var("ORG_STUDIO_EDITOR_MINIMAP_BENCH")
-                        .ok()
-                        .map(|value| !matches!(value.as_str(), "0" | "false" | "off"))
-                        .unwrap_or(self.minimap_visible)
-                } else {
-                    self.minimap_visible
-                };
                 let document_workspace = self.document_workspace;
-                let language = self.language;
-                let soft_wrap = self.soft_wrap;
-                let minimap_width = self.minimap_width;
-                let content_font_sizes = self.content_font_sizes.clone();
-                let focus_editor = !self.file_manager.sidebar_focused();
-                let mut create_editor = |pane| {
-                    document_workspace
-                        .shows(pane, crate::app::PaneSurface::Editor)
-                        .then(|| {
-                            let session = session.clone();
-                            let editor_syntax = editor_syntax.clone();
-                            cx.new(|cx| {
-                                let mut editor =
-                                    crate::editor::SemanticEditor::new_with_syntax_service(
-                                        session,
-                                        focus_editor && document_workspace.active_pane == pane,
-                                        editor_syntax,
-                                        cx,
-                                    );
-                                editor.set_ui_language(language, cx);
-                                editor.set_content_font_size(*content_font_sizes.get(pane), cx);
-                                editor.set_bottom_overlay_clearance(ui_size(
-                                    crate::app::status_line::FLOATING_STATUS_CLEARANCE,
-                                ));
-                                editor.set_soft_wrap(soft_wrap, cx);
-                                editor.set_minimap(minimap_visible, minimap_width, cx);
-                                editor
-                            })
-                        })
-                };
-                let left_editor = create_editor(crate::app::PaneSide::Left);
-                let right_editor = create_editor(crate::app::PaneSide::Right);
                 let preview = preview.map(Arc::new);
                 self.derived.latest = preview.clone();
                 let list_overdraw = self.list_overdraw;
@@ -713,21 +672,32 @@ impl WorkspaceWindow {
                                 })
                             }),
                     })
-                    .unwrap_or(PanePair {
-                        left: None,
-                        right: None,
-                    });
-                WorkspaceLoadState::Ready {
-                    document: ReadyDocument {
-                        session,
-                        editor_syntax,
-                        editors: PanePair {
-                            left: left_editor,
-                            right: right_editor,
-                        },
-                        readers,
-                    },
+                    .unwrap_or_default();
+                let mut document = ReadyDocument {
+                    session,
+                    editor_syntax,
+                    editors: PanePair::default(),
+                    readers,
+                };
+                for pane in [crate::app::PaneSide::Left, crate::app::PaneSide::Right] {
+                    if document_workspace.shows(pane, crate::app::PaneSurface::Editor) {
+                        let editor = self.make_editor_for(&document, pane, self.soft_wrap, cx);
+                        if document_workspace.active_pane == pane
+                            && !self.file_manager.sidebar_focused()
+                        {
+                            editor.update(cx, |editor, cx| editor.request_focus(cx));
+                        }
+                        #[cfg(feature = "benchmarks")]
+                        if let Ok(value) = std::env::var("ORG_STUDIO_EDITOR_MINIMAP_BENCH") {
+                            let visible = !matches!(value.as_str(), "0" | "false" | "off");
+                            editor.update(cx, |editor, cx| {
+                                editor.set_minimap(visible, self.minimap_width, cx)
+                            });
+                        }
+                        *document.editors.get_mut(pane) = Some(editor);
+                    }
                 }
+                WorkspaceLoadState::Ready { document }
             }
             Err((path, message)) => {
                 self.buffers.cancel_open(&path);

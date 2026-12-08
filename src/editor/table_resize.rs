@@ -458,9 +458,7 @@ fn delimiter_positions(
 ) -> Vec<(Pixels, Pixels)> {
     if let Some(layout) = &row.table_layout {
         return layout
-            .fragments
-            .iter()
-            .filter(|fragment| fragment.delimiter)
+            .delimiters()
             .map(|fragment| (fragment.x, fragment.width))
             .collect();
     }

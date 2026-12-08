@@ -143,6 +143,11 @@ impl super::SemanticEditor {
         let reveal = local_reveals(&display, source.visible_range, self.source_reveals());
         let projection = if style.id == EditorStyleId::Table
             && DocumentFormat::detect(path) == Some(DocumentFormat::Org)
+            && self
+                .table_geometry_cache
+                .borrow_mut()
+                .display_columns(snapshot, line, DocumentFormat::Org, self.table_style)
+                .is_some()
         {
             crate::org_semantic::display::project_table(
                 &display.text,

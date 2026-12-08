@@ -149,7 +149,11 @@ impl PaintedCaret {
                 .width()
         }
         .max(px(1.));
-        let text = (!suffix.is_empty()).then(|| {
+        let hidden_markup = row
+            .table_layout
+            .as_ref()
+            .is_some_and(|table| table.hides_glyph_at(index));
+        let text = (!suffix.is_empty() && !hidden_markup).then(|| {
             let runs = target
                 .runs
                 .iter()

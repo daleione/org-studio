@@ -47,6 +47,8 @@ documented_settings! {
         pub minimap_width: Option<u16>,
         /// 180..420 logical pixels; preferred width before window clamping.
         pub sidebar_width: u16,
+        /// Editor table appearance, ruled (three horizontal rules and fine column dividers) | source.
+        pub editor_table_style: EditorTableStyle,
         /// Reading style, base | warm-clay.
         pub reading_style: crate::preview::PreviewStyleId,
         /// Status-line sections configured by the status_* keys.
@@ -130,6 +132,35 @@ pub enum MinimapThumbVisibility {
     Hover,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum EditorTableStyle {
+    #[default]
+    Ruled,
+    Source,
+}
+
+impl EditorTableStyle {
+    pub(crate) const ALL: [Self; 2] = [Self::Ruled, Self::Source];
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Ruled => "ruled",
+            Self::Source => "source",
+        }
+    }
+
+    pub(crate) fn label_key(self) -> &'static str {
+        match self {
+            Self::Ruled => "editor.table.ruled",
+            Self::Source => "editor.table.source",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|style| style.as_str() == value)
+    }
+}
+
 impl Default for WorkspaceSettings {
     fn default() -> Self {
         Self {
@@ -138,6 +169,7 @@ impl Default for WorkspaceSettings {
             minimap_enabled: true,
             minimap_thumb_visibility: MinimapThumbVisibility::Always,
             minimap_width: None,
+            editor_table_style: EditorTableStyle::default(),
             sidebar_width: 260,
             reading_style: crate::preview::PreviewStyleId::Base,
             status_line: StatusLineSettings::default(),
@@ -169,7 +201,7 @@ impl WorkspaceSettings {
             Ok(mut file) => file.write_all(self.serialize().as_bytes())?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 let source = fs::read_to_string(&path)?;
-                if let Some(updated) = Self::add_missing_font_settings(&source) {
+                if let Some(updated) = Self::add_missing_editor_settings(&source) {
                     write_settings_file(&path, &updated)?;
                 }
             }
@@ -178,9 +210,16 @@ impl WorkspaceSettings {
         Ok(path)
     }
 
-    fn add_missing_font_settings(source: &str) -> Option<String> {
+    fn add_missing_editor_settings(source: &str) -> Option<String> {
         let settings = Self::parse(source)?;
-        let entries = settings.fonts.entries();
+        let mut entries = settings.fonts.entries().to_vec();
+        entries.insert(
+            0,
+            (
+                "editor_table_style",
+                settings.editor_table_style.as_str().to_owned(),
+            ),
+        );
         let missing = entries
             .iter()
             .enumerate()
@@ -210,7 +249,7 @@ impl WorkspaceSettings {
         if missing.len() == entries.len() {
             lines.extend([
                 String::new(),
-                "# Font preferences. Save and restart to apply changes.".into(),
+                "# Editor and font preferences. Save and restart to apply changes.".into(),
             ]);
         }
         let position = |key: &str, lines: &[String]| {
@@ -309,6 +348,7 @@ impl WorkspaceSettings {
         let mut minimap_thumb_visibility = None;
         let mut minimap_width = None;
         let mut sidebar_width = None;
+        let mut editor_table_style = None;
         let mut reading_style = None;
         let mut status_outline = None;
         let mut status_position = None;
@@ -366,6 +406,7 @@ impl WorkspaceSettings {
                         .ok()
                         .filter(|width| (180..=420).contains(width));
                 }
+                "editor_table_style" => editor_table_style = EditorTableStyle::parse(value.trim()),
                 "reading_style" => {
                     reading_style = crate::preview::PreviewStyleId::parse(value.trim());
                 }
@@ -392,6 +433,7 @@ impl WorkspaceSettings {
                 .unwrap_or(MinimapThumbVisibility::Always),
             minimap_width: minimap_width.unwrap_or(None),
             sidebar_width: sidebar_width.unwrap_or(260),
+            editor_table_style: editor_table_style.unwrap_or_default(),
             reading_style: reading_style.unwrap_or_default(),
             status_line: StatusLineSettings {
                 outline: status_outline.unwrap_or(true),
@@ -436,6 +478,11 @@ impl WorkspaceSettings {
                 .unwrap_or_else(|| "auto".to_owned()),
         );
         append_setting(&mut source, "sidebar_width", self.sidebar_width);
+        append_setting(
+            &mut source,
+            "editor_table_style",
+            self.editor_table_style.as_str(),
+        );
         append_setting(&mut source, "reading_style", self.reading_style.as_str());
         append_setting(&mut source, "status_outline", self.status_line.outline);
         append_setting(&mut source, "status_position", self.status_line.position);
@@ -682,6 +729,7 @@ mod tests {
             minimap_thumb_visibility: MinimapThumbVisibility::Hover,
             minimap_width: Some(176),
             sidebar_width: 312,
+            editor_table_style: EditorTableStyle::Source,
             reading_style: crate::preview::PreviewStyleId::WarmClay,
             status_line: StatusLineSettings {
                 outline: false,
@@ -885,7 +933,7 @@ font_fallbacks=auto
     #[test]
     fn opening_legacy_configuration_adds_fonts_and_preserves_authored_text() {
         let source = "# my own note\nversion=7\nlanguage=zh-CN\neditor_font_family=My Font\neditor_font_size=21\nunknown_key=keep me\n";
-        let upgraded = WorkspaceSettings::add_missing_font_settings(source).unwrap();
+        let upgraded = WorkspaceSettings::add_missing_editor_settings(source).unwrap();
         assert!(upgraded.starts_with("# my own note\nversion=9\nlanguage=zh-CN\n"));
         for line in source.lines().filter(|line| !line.starts_with("version=")) {
             assert!(upgraded.lines().any(|updated| updated == line));
@@ -896,8 +944,10 @@ font_fallbacks=auto
         assert_eq!(fonts.reading_font_size, None);
         assert!(upgraded.contains("table_font_family=auto\n"));
         assert_eq!(upgraded.matches("editor_font_family=").count(), 1);
-        assert!(WorkspaceSettings::add_missing_font_settings(&upgraded).is_none());
-        assert!(WorkspaceSettings::add_missing_font_settings("version=99\n# preserve\n").is_none());
+        assert!(WorkspaceSettings::add_missing_editor_settings(&upgraded).is_none());
+        assert!(
+            WorkspaceSettings::add_missing_editor_settings("version=99\n# preserve\n").is_none()
+        );
     }
 
     #[test]

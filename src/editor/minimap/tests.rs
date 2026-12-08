@@ -19,6 +19,7 @@ fn prepared_layout_key(revision: u64, wrap_width: f32) -> PreparedLayoutKey {
         inline_images: true,
         inline_image_overrides: Arc::from([]),
         inline_image_resource_generation: 0,
+        table_style: Default::default(),
         table_layout_revision: 0,
     }
 }

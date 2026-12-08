@@ -114,6 +114,7 @@ pub(crate) const SHOW_EDITOR_COMMAND: &str = "org-studio.workspace.show-editor";
 pub(crate) const SHOW_READING_COMMAND: &str = "org-studio.workspace.show-reading";
 pub(crate) const SHOW_SPLIT_COMMAND: &str = "org-studio.workspace.show-split";
 const TOGGLE_SOFT_WRAP_COMMAND: &str = "org-studio.editor.toggle-soft-wrap";
+pub(crate) const TABLE_STYLE_COMMAND: &str = "org-studio.table.style";
 const ORG_CONTEXT_COMMAND: &str = "org-studio.org.context-command";
 const EXECUTE_SOURCE_BLOCK_COMMAND: &str = "org-studio.babel.execute-source-block";
 const TANGLE_DOCUMENT_COMMAND: &str = "org-studio.babel.tangle-document";

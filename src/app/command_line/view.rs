@@ -225,7 +225,9 @@ impl WorkspaceWindow {
             .enumerate()
             .skip(begin)
             .take(s.visible_limit)
-            .map(|(index, entry)| candidate_row(s, index, entry, entity.clone()))
+            .map(|(index, entry)| {
+                candidate_row(s, index, entry, self.editor_table_style, entity.clone())
+            })
             .collect::<Vec<_>>();
         let detail = s
             .error
@@ -348,10 +350,20 @@ fn candidate_row(
     s: &Session,
     index: usize,
     candidate: &Candidate,
+    current_style: crate::settings::EditorTableStyle,
     entity: Entity<WorkspaceWindow>,
 ) -> impl IntoElement {
     let theme = crate::theme::current_theme();
     let chosen = index == s.selected;
+    let style = match candidate.entry.argument {
+        Some(catalog::TableArgument::Style(style)) => Some(style),
+        _ => None,
+    };
+    let label = candidate
+        .alternative_match
+        .as_ref()
+        .map(|matched| (matched.text.as_str(), Some(&matched.range)))
+        .or_else(|| style.map(|_| (candidate.entry.description.as_str(), None)));
     let select = entity;
     div()
         .id(("command-candidate", index))
@@ -380,7 +392,7 @@ fn candidate_row(
                     candidate.input_match.as_ref(),
                 )),
         )
-        .when_some(candidate.alternative_match.as_ref(), |row, matched| {
+        .when_some(label, |row, (text, highlight)| {
             row.child(
                 div()
                     .debug_selector(move || format!("command-candidate-alternative-{index}"))
@@ -389,7 +401,15 @@ fn candidate_row(
                     .text_size(ui_px(11.))
                     .text_color(rgb(theme.foreground_dim))
                     .text_ellipsis()
-                    .child(matched_text(&matched.text, Some(&matched.range))),
+                    .child(matched_text(text, highlight)),
+            )
+        })
+        .when(style == Some(current_style), |row| {
+            row.child(
+                div()
+                    .debug_selector(move || format!("command-candidate-checked-{index}"))
+                    .text_color(rgb(theme.accent))
+                    .child_text("✓"),
             )
         })
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {

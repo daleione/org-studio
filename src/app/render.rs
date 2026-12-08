@@ -701,6 +701,11 @@ impl Render for WorkspaceWindow {
                     );
                 },
             ))
+            .on_action(
+                cx.listener(|this, action: &super::menus::SetTableStyle, _, cx| {
+                    this.select_editor_table_style(action.0, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleMinimap, _, cx| this.toggle_minimap(cx)))
             .on_action(cx.listener(|this, _: &ShowEditor, _, cx| this.show_editor(cx)))
             .on_action(cx.listener(|this, _: &ShowReading, _, cx| this.show_reading(cx)))

@@ -1,11 +1,15 @@
 //! Minimap raster scheduling: tile requests, media dimension commits and the
 //! text-row recipe handed to the rasterizer.
 
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 use gpui::App;
 
-use crate::document::{ByteRange, LineIndex, TextSnapshot};
+use crate::document::{ByteRange, LineIndex, TextProjection, TextSnapshot};
+use crate::editor::minimap::{RasterTable, RichSpanBudget, TextRow};
 use crate::editor::{
     SemanticEditor, layout_map::EditorLayoutMap,
     minimap_media::image_path as editor_minimap_image_path, syntax,
@@ -20,6 +24,10 @@ use crate::editor::inline_image::{
 pub(super) struct MinimapRasterRequest {
     pub(super) source_reveals: Arc<[ByteRange]>,
     pub(super) display_options: crate::org_semantic::display::OrgDisplayOptions,
+    pub(super) table_style: crate::settings::EditorTableStyle,
+    pub(super) table_layouts: crate::editor::table_resize::ResizedTableLayouts,
+    pub(super) table_cache: Arc<std::sync::Mutex<crate::editor::table_layout::TableGeometryCache>>,
+    pub(super) font_size: f32,
     pub(super) key: crate::editor::minimap::RasterKey,
     pub(super) layout: Arc<EditorLayoutMap>,
     pub(super) path: std::path::PathBuf,
@@ -39,6 +47,94 @@ pub(super) struct MinimapRasterRequest {
     pub(super) telemetry: Arc<crate::editor::minimap::EditorMinimapTelemetry>,
     pub(super) epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(super) expected_epoch: u64,
+}
+
+impl MinimapRasterRequest {
+    fn text_rows(
+        &self,
+        styles: &syntax::SparseEditorStyleSnapshot,
+        tables: &BTreeMap<u64, RasterTable>,
+        images: &HashSet<u64>,
+        budget: &mut RichSpanBudget,
+    ) -> Vec<TextRow> {
+        // Only the start of each visual row fits in the minimap. Keep the source context
+        // leading up to those slices so tabs and inline markup project as in the editor.
+        let mut rows = Vec::with_capacity(self.raster_lines.len());
+        for group in self
+            .raster_lines
+            .chunk_by(|a, b| a.map(|r| r.line) == b.map(|r| r.line))
+        {
+            let line = group[0]
+                .map(|s| s.line)
+                .filter(|line| !tables.contains_key(line));
+            let style = line.and_then(|line| styles.line(line));
+            let text = line.filter(|line| !images.contains(line)).and_then(|line| {
+                let needed = group
+                    .iter()
+                    .flatten()
+                    .filter_map(|r| r.text_prefix())
+                    .map(|prefix| prefix.end)
+                    .max()?;
+                let range = self.snapshot.line_content_range(LineIndex(line)).ok()?;
+                let source = bounded_minimap_text(&self.snapshot, range, needed as u64);
+                let mut display = crate::editor::layout_map::expand_tabs(source);
+                let mut spans = Vec::new();
+                if let Some(style) = style {
+                    spans = syntax::semantic_spans(&self.path, &display.text, style);
+                    let reveal = crate::editor::presentation::local_reveals(
+                        &display,
+                        range,
+                        self.source_reveals.iter().copied(),
+                    );
+                    let projection = crate::editor::presentation::project_line(
+                        &self.path,
+                        &display.text,
+                        style,
+                        self.display_options,
+                        &reveal,
+                    )
+                    .apply(&mut spans);
+                    display = display.then(projection);
+                }
+                Some((display, spans))
+            });
+            for slot in group {
+                let (text, spans) = slot
+                    .and_then(|r| r.text_prefix())
+                    .zip(text.as_ref())
+                    .map_or_else(Default::default, |(range, (display, spans))| {
+                        projected_text_segment(display, spans, range)
+                    });
+                rows.push(minimap_text_row(text, style, spans, budget, &self.theme));
+            }
+        }
+        rows
+    }
+}
+
+fn projected_text_segment(
+    display: &TextProjection,
+    spans: &[syntax::EditorSemanticSpan],
+    source: std::ops::Range<usize>,
+) -> (String, Vec<syntax::EditorSemanticSpan>) {
+    let range = display.display_range(source);
+    let start = display.text.ceil_char_boundary(range.start);
+    let end = display.text.floor_char_boundary(range.end);
+    if start >= end {
+        return Default::default();
+    }
+    let spans = spans
+        .iter()
+        .filter_map(|span| {
+            let a = span.bytes.start.max(start);
+            let b = span.bytes.end.min(end);
+            (a < b).then(|| syntax::EditorSemanticSpan {
+                bytes: a - start..b - start,
+                ..span.clone()
+            })
+        })
+        .collect();
+    (display.text[start..end].to_owned(), spans)
 }
 
 pub(super) fn apply_editor_minimap_media_dimensions(
@@ -117,6 +213,7 @@ pub(super) fn schedule_minimap_raster(
     let viewport_generation = request.viewport_generation;
     let line_height = request.line_height;
     let publish_telemetry = request.telemetry.clone();
+    let text_system = cx.text_system().clone();
     let background = cx.background_executor().spawn(async move {
         let host_id = request.telemetry.host_id();
         let prepare_started = std::time::Instant::now();
@@ -150,7 +247,7 @@ pub(super) fn schedule_minimap_raster(
         debug_assert_eq!(semantics.snapshot.revision, request.snapshot.revision());
         let mut rich_span_budget = crate::editor::minimap::RichSpanBudget::default();
         let mut media = Vec::new();
-        let mut image_lines = std::collections::HashSet::new();
+        let mut image_lines = HashSet::new();
         for candidate in &request.media_candidates {
             let range = request
                 .snapshot
@@ -172,114 +269,73 @@ pub(super) fn schedule_minimap_raster(
                 });
             }
         }
-        let document_format = crate::document::DocumentFormat::from_path(&request.path);
-        let rows = request
-            .raster_lines
-            .iter()
-            .map(|source| {
-                let Some(source) = *source else {
-                    return minimap_text_row(
-                        String::new(),
-                        None,
-                        Vec::new(),
-                        &mut rich_span_budget,
-                        &request.theme,
-                    );
+        let mut table_rows = BTreeMap::new();
+        {
+            let text_system = gpui::WindowTextSystem::new(text_system);
+            let shaper = super::minimap_table::MinimapTableShaper {
+                path: &request.path,
+                snapshot: &request.snapshot,
+                text_system: &text_system,
+                theme: &request.theme,
+                style: request.table_style,
+                font_size: request.font_size,
+                display_options: request.display_options,
+                reveals: &request.source_reveals,
+                resized: &request.table_layouts,
+            };
+            let baseline = request.layout.base_line_height();
+            for &line in &request.source_lines {
+                let Some(style) = semantics
+                    .snapshot
+                    .line(line)
+                    .filter(|style| style.id == syntax::EditorStyleId::Table)
+                else {
+                    continue;
                 };
-                let line = source.line;
-                let complete_source_line = source.text_range == Some((0, None));
-                let mut text = request
-                    .snapshot
-                    .line_content_range(LineIndex(line))
-                    .ok()
-                    .map(|range| bounded_minimap_text(&request.snapshot, range, 1_024))
-                    .unwrap_or_default();
-                let line_style = semantics.snapshot.line(line);
-                let raw_len = text.len();
-                let mut display = crate::editor::layout_map::expand_tabs(text.clone(), 4);
-                let reveal = request
-                    .snapshot
-                    .line_content_range(LineIndex(line))
-                    .ok()
-                    .map(|range| {
-                        crate::editor::presentation::local_reveals(
-                            &display,
-                            range,
-                            request.source_reveals.iter().copied(),
-                        )
-                    })
-                    .unwrap_or_default();
-                let mut spans = line_style
-                    .map(|style| syntax::semantic_spans(&request.path, &display.text, style))
-                    .unwrap_or_default();
-                if let Some(style) = line_style {
-                    let projection = crate::editor::presentation::project_line(
-                        &request.path,
-                        &display.text,
-                        style,
-                        request.display_options,
-                        &reveal,
-                    )
-                    .apply(&mut spans);
-                    display = display.then(projection);
+                if request.epoch.load(std::sync::atomic::Ordering::Relaxed)
+                    != request.expected_epoch
+                {
+                    return None;
                 }
-                text = display.text.clone();
-                if image_lines.contains(&line) {
-                    text.clear();
-                    spans.clear();
-                } else if let Some((start, end)) = source.text_range {
-                    let range = display.display_range(
-                        start as usize..end.map_or(raw_len, |end| end as usize).min(raw_len),
-                    );
-                    let start = range.start;
-                    let end = range.end;
-                    if start < end && text.is_char_boundary(start) && text.is_char_boundary(end) {
-                        text = text[start..end].to_owned();
-                        spans = spans
-                            .into_iter()
-                            .filter_map(|mut span| {
-                                let a = span.bytes.start.max(start);
-                                let b = span.bytes.end.min(end);
-                                (a < b).then(|| {
-                                    span.bytes = a - start..b - start;
-                                    span
-                                })
-                            })
-                            .collect();
-                    } else {
-                        text.clear();
-                        spans.clear();
-                    }
-                } else {
-                    text.clear();
-                    spans.clear();
-                }
-                let mut row = minimap_text_row(
-                    text,
-                    line_style,
-                    spans,
-                    &mut rich_span_budget,
-                    &request.theme,
+                let Some(source) =
+                    request
+                        .layout
+                        .source_line(&request.snapshot, LineIndex(line), None)
+                else {
+                    continue;
+                };
+                let mut metrics = style.metrics.scaled(baseline / crate::editor::LINE_HEIGHT);
+                let Some(table) = shaper.shape(
+                    &request.table_cache,
+                    &request.layout,
+                    LineIndex(line),
+                    &source,
+                    style,
+                    &mut metrics,
+                ) else {
+                    continue;
+                };
+                table_rows.insert(
+                    line,
+                    crate::editor::minimap::RasterTable {
+                        layout: table,
+                        metrics,
+                        baseline,
+                        top_units: request.layout.line_start_y(line) / baseline
+                            - key.first_unit as f32,
+                        height: request.layout.line_height_px(line)
+                            - request.layout.trailing_height(line),
+                        accent: request.theme.accent,
+                    },
                 );
-                row.display_options = request.display_options;
-                if complete_source_line {
-                    row.reveal_ranges = reveal;
-                }
-                row.table = if complete_source_line {
-                    line_style
-                        .filter(|style| style.id == syntax::EditorStyleId::Table)
-                        .and_then(|_| {
-                            crate::editor::minimap::TableRowGeometry::from_source(
-                                &row.text,
-                                document_format,
-                            )
-                        })
-                } else {
-                    None
-                };
-                row
-            })
-            .collect::<Vec<_>>();
+            }
+        }
+        let rows = request.text_rows(
+            &semantics.snapshot,
+            &table_rows,
+            &image_lines,
+            &mut rich_span_budget,
+        );
         if rich_span_budget.degraded_rows() > 0 {
             tracing::info!(
                 minimap_rich_span_degraded_rows = rich_span_budget.degraded_rows(),
@@ -295,6 +351,7 @@ pub(super) fn schedule_minimap_raster(
         let _raster = tracing::info_span!("editor_minimap_raster", host_id).entered();
         let rasterized = crate::editor::minimap::rasterize_text_rows(
             &rows,
+            table_rows.into_values(),
             usize::from(key.width),
             request.scale_factor,
             request.density,
@@ -409,8 +466,6 @@ pub(super) fn minimap_text_row(
     let block = line_style.and_then(|style| style.block.as_ref());
     let rich_spans = rich_span_budget.adapt(&text, spans, theme);
     crate::editor::minimap::TextRow {
-        reveal_ranges: Vec::new(),
-        display_options: Default::default(),
         font_role: line_style.map_or(crate::typography::FontRole::Editor, |style| {
             style.id.font_role()
         }),
@@ -434,6 +489,5 @@ pub(super) fn minimap_text_row(
         block_background: block.map(|_| theme.code_background),
         block_accent: block.map(|block| editor_block_accent(&block.kind, theme)),
         block_edge: block.map(|block| block.edge),
-        table: None,
     }
 }

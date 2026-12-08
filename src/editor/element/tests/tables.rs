@@ -1,6 +1,148 @@
 use super::*;
 
 #[gpui::test]
+fn ruled_tables_share_column_rules_and_preserve_source_on_style_switch(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::document::{ByteOffset, Selection};
+    use crate::settings::EditorTableStyle;
+
+    cx.update(crate::editor::init);
+    for (path, separator) in [("trees.org", "|-+-+-|"), ("trees.md", "|---|---|---|")] {
+        let source = format!(
+            "Notes\n| Tree | Family | Habitat |\n{separator}\n| Oak | Beech | Forest and open woodland {} |\n| Fir | Pine | Upland |\n\n| Single |",
+            "meadow ".repeat(24)
+        );
+        let session = cx
+            .new(|_| DocumentSession::from_utf8(path.into(), source.as_bytes().to_vec()).unwrap());
+        let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session.clone(), cx));
+        let selection = Selection::caret(ByteOffset(source.find("Beech").unwrap() as u64));
+        editor.update(view, |e, cx| e.set_selection(selection, cx));
+        view.simulate_resize(gpui::size(px(540.), px(1000.)));
+        view.run_until_parked();
+        view.read(|cx| {
+            let e = editor.read(cx);
+            let mut previous = None;
+            let mut top_rule_bottom = px(0.);
+            let mut header_top = px(0.);
+            let mut header_bottom = px(0.);
+            let mut separator_bottom = px(0.);
+            for i in 1..=4 {
+                let hit = e.hit_rows.iter().find(|r| r.line.0 == i).unwrap();
+                let table = hit.table_layout.as_ref().unwrap();
+                let row = table.ruled.unwrap();
+                assert_eq!(
+                    (row.first, row.header, row.separator, row.last),
+                    (i == 1, i == 1, i == 2, i == 4)
+                );
+                let origin = gpui::point(hit.text_origin_x, hit.origin_y);
+                let mut rules = Vec::new();
+                row.rules(
+                    table,
+                    origin,
+                    hit.visible_top..hit.visible_bottom,
+                    hit.line_height,
+                    |bounds, _| rules.push(bounds),
+                );
+                let dividers = &rules[..2];
+                let mut pipes = table.fragments.iter().filter(|f| f.delimiter).skip(1);
+                for divider in dividers {
+                    let pipe = pipes.next().unwrap();
+                    assert_eq!(divider.size.width, px(1.));
+                    assert_eq!(divider.center().x, origin.x + pipe.x + pipe.width / 2.);
+                    assert_eq!(divider.size.height, hit.visible_bottom - hit.visible_top);
+                }
+                if let Some((x, y)) = previous {
+                    assert_eq!((dividers[0].left(), dividers[0].top()), (x, y));
+                }
+                previous = Some((dividers[0].left(), dividers[0].bottom()));
+                assert_eq!(rules.len(), if i == 3 { 2 } else { 3 });
+                assert!(
+                    (e.display_map.line_height_px(i)
+                        - f32::from(hit.visible_bottom - hit.visible_top))
+                    .abs()
+                        < 0.1
+                );
+                match i {
+                    1 => {
+                        top_rule_bottom = rules[2].bottom();
+                        header_top = hit.origin_y;
+                        header_bottom = hit.origin_y + hit.line_height * table.visual_rows;
+                    }
+                    2 => {
+                        assert!(hit.line_height < px(e.base_line_height()));
+                        assert_eq!(header_top - top_rule_bottom, rules[2].top() - header_bottom);
+                        separator_bottom = rules[2].bottom();
+                    }
+                    3 => assert_eq!(
+                        hit.origin_y - separator_bottom,
+                        header_top - top_rule_bottom
+                    ),
+                    _ => {}
+                }
+                if i == 3 {
+                    assert!(table.visual_rows > 1);
+                    assert!(table.hides_glyph_at(0));
+                    assert!(!table.hides_glyph_at(hit.display.text.find("Beech").unwrap()));
+                    let cell = table
+                        .fragments
+                        .iter()
+                        .find(|f| f.layout.text.contains("Beech"))
+                        .unwrap();
+                    let index = cell.layout.text.find("Beech").unwrap();
+                    let mut offset = 0;
+                    let run = cell
+                        .preview_runs
+                        .iter()
+                        .find(|r| {
+                            offset += r.len;
+                            offset > index
+                        })
+                        .unwrap();
+                    assert_eq!(
+                        run.color,
+                        gpui::rgb(crate::theme::current_theme().foreground).into()
+                    );
+                }
+                if i == 2 {
+                    assert!(table.hides_glyph_at(2));
+                }
+            }
+            let row = e
+                .hit_rows
+                .iter()
+                .find(|r| r.line.0 == 6)
+                .unwrap()
+                .table_layout
+                .as_ref()
+                .unwrap()
+                .ruled
+                .unwrap();
+            assert!(row.first && row.last && !row.header && !row.separator);
+        });
+        for style in [EditorTableStyle::Source, EditorTableStyle::Ruled] {
+            editor.update(view, |e, cx| e.set_table_style(style, cx));
+            view.run_until_parked();
+            view.read(|cx| {
+                let e = editor.read(cx);
+                let row = e.hit_rows.iter().find(|r| r.line.0 == 3).unwrap();
+                assert_eq!(
+                    row.table_layout.as_ref().unwrap().hides_glyph_at(0),
+                    style == EditorTableStyle::Ruled
+                );
+                assert_eq!(e.selection(), selection);
+                let snapshot = e.snapshot(cx);
+                assert_eq!(
+                    snapshot.copy_range(crate::document::ByteRange::new(0, snapshot.len_bytes())),
+                    source
+                );
+                assert!(!session.read(cx).is_dirty());
+            });
+        }
+    }
+}
+
+#[gpui::test]
 fn unformatted_tables_keep_source_spacing_without_wrapping(cx: &mut gpui::TestAppContext) {
     use crate::document::ByteRange;
 
@@ -17,6 +159,9 @@ fn unformatted_tables_keep_source_spacing_without_wrapping(cx: &mut gpui::TestAp
         let session = cx
             .new(|_| DocumentSession::from_utf8(path.into(), source.as_bytes().to_vec()).unwrap());
         let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session.clone(), cx));
+        editor.update(view, |editor, cx| {
+            editor.set_table_style(crate::settings::EditorTableStyle::Source, cx)
+        });
         for width in [1200., 470.] {
             view.simulate_resize(gpui::size(px(width), px(600.)));
             view.run_until_parked();
@@ -363,4 +508,29 @@ fn projected_table_cells_share_column_boundaries_across_rows(cx: &mut gpui::Test
             );
         });
     }
+}
+
+#[gpui::test]
+fn ruled_column_widths_match_the_displayed_tab_stops(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::editor::init);
+    let source = "| A | B |\n|---+---|\n|树\tmarker|x|\n\n| A | B |\n|---+---|\n|树 marker|x|";
+    let session = cx.new(|_| {
+        DocumentSession::from_utf8("tabs.org".into(), source.as_bytes().to_vec()).unwrap()
+    });
+    let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+    view.run_until_parked();
+    editor.read_with(view, |editor, _| {
+        let body = |line| {
+            editor
+                .hit_rows
+                .iter()
+                .find(|row| row.line.0 == line)
+                .unwrap()
+        };
+        assert_eq!(body(2).display.text, body(6).display.text);
+        assert_eq!(
+            body(2).table_layout.as_ref().unwrap().column_widths,
+            body(6).table_layout.as_ref().unwrap().column_widths
+        );
+    });
 }

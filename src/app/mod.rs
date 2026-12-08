@@ -236,7 +236,7 @@ pub(crate) struct ReadyDocument {
     pub(crate) readers: PanePair<Option<gpui::Entity<crate::preview::ReadingPreviewPanel>>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct PanePair<T> {
     pub(crate) left: T,
     pub(crate) right: T,
@@ -363,6 +363,7 @@ pub struct WorkspaceWindow {
     pub(crate) minimap_thumb_visibility: crate::settings::MinimapThumbVisibility,
     pub(crate) minimap_width: Option<u16>,
     pub(crate) minimap_resize_preview: Option<f32>,
+    pub(crate) editor_table_style: crate::settings::EditorTableStyle,
     pub(crate) reading_style: crate::preview::PreviewStyleId,
     pub(crate) theme_mode: crate::theme::ThemeMode,
     pub(crate) status: StatusLineHost,

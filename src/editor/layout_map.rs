@@ -11,7 +11,7 @@ const PIXEL_SCALE: f32 = 64.0;
 
 pub(crate) use crate::document::TextProjection as DisplayLineText;
 
-pub(super) fn expand_tabs(source: String, tab_size: usize) -> DisplayLineText {
+pub(super) fn expand_tabs(source: String) -> DisplayLineText {
     if !source.contains('\t') {
         return DisplayLineText::new(source);
     }
@@ -19,7 +19,7 @@ pub(super) fn expand_tabs(source: String, tab_size: usize) -> DisplayLineText {
     let mut edits = Vec::new();
     for (offset, ch) in source.char_indices() {
         if ch == '\t' {
-            let width = tab_size - column % tab_size;
+            let width = DEFAULT_TAB_SIZE - column % DEFAULT_TAB_SIZE;
             edits.push((offset..offset + 1, " ".repeat(width)));
             column += width;
         } else {
@@ -43,7 +43,6 @@ pub(super) struct EditorLayoutMap {
     pub(super) bottom_overlay_clearance: f32,
     fold_viewport_end: f32,
     max_shaped_line_bytes: usize,
-    tab_size: usize,
     soft_wrap: bool,
     line_count: u64,
     wrap_width_bits: u32,
@@ -61,7 +60,6 @@ impl Default for EditorLayoutMap {
             bottom_overlay_clearance: 0.0,
             fold_viewport_end: 0.0,
             max_shaped_line_bytes: DEFAULT_MAX_SHAPED_LINE_BYTES,
-            tab_size: DEFAULT_TAB_SIZE,
             soft_wrap: true,
             line_count: 0,
             wrap_width_bits: 0,
@@ -408,7 +406,9 @@ impl EditorLayoutMap {
                     let line = chunk * CHUNK_LINES + *local as u64;
                     line < self.line_count && !line_is_hidden(&self.hidden_ranges, line)
                 })
-                .map(|(_, height)| i64::from(height.saturating_sub(baseline)))
+                .map(|(_, height)| {
+                    i64::from(measured_or_baseline(*height, baseline)) - i64::from(baseline)
+                })
                 .sum::<i64>();
             let mut index = chunk as usize + 1;
             while index < self.height_fenwick.len() {
@@ -451,12 +451,14 @@ impl EditorLayoutMap {
         let local = (line % CHUNK_LINES) as usize;
         let baseline = pixels_to_fixed(self.line_height);
         let total_height = pixels_to_fixed(
-            before.max(0.0) + after.max(0.0) + row_count as f32 * line_height.max(self.line_height),
+            before.max(0.0) + after.max(0.0) + row_count as f32 * line_height.max(1.0),
         );
         let old_height = self
             .measured_heights
             .get(&chunk)
-            .map_or(baseline, |heights| heights[local].max(baseline));
+            .map_or(baseline, |heights| {
+                measured_or_baseline(heights[local], baseline)
+            });
         let height_changed = old_height != total_height;
         if height_changed && total_height == baseline {
             if let Some(heights) = self.measured_heights.get_mut(&chunk) {
@@ -535,7 +537,10 @@ impl EditorLayoutMap {
                 .measured_heights
                 .get(&chunk)
                 .map_or(self.line_height, |heights| {
-                    fixed_to_pixels(heights[local].max(pixels_to_fixed(self.line_height)))
+                    fixed_to_pixels(measured_or_baseline(
+                        heights[local],
+                        pixels_to_fixed(self.line_height),
+                    ))
                 })
     }
 
@@ -551,7 +556,9 @@ impl EditorLayoutMap {
                 .filter(|(local, _)| {
                     !line_is_hidden(&self.hidden_ranges, chunk * CHUNK_LINES + *local as u64)
                 })
-                .map(|(_, height)| i64::from(height.saturating_sub(baseline)))
+                .map(|(_, height)| {
+                    i64::from(measured_or_baseline(*height, baseline)) - i64::from(baseline)
+                })
                 .sum()
         });
         fixed_to_pixels_i64(
@@ -647,7 +654,7 @@ impl EditorLayoutMap {
             visible_end -= 1;
         }
         let visible_range = ByteRange::new(visible_start, visible_end);
-        let display = expand_tabs(snapshot.copy_range(visible_range), self.tab_size);
+        let display = expand_tabs(snapshot.copy_range(visible_range));
         Some(VisibleSourceLine {
             source_range,
             visible_range,
@@ -658,6 +665,11 @@ impl EditorLayoutMap {
 
 fn line_is_hidden(hidden_ranges: &[(Range<u64>, u64)], line: u64) -> bool {
     hidden_ranges.iter().any(|(range, _)| range.contains(&line))
+}
+
+// Zero is an unmeasured row. A measured row may be shorter than the default text line.
+fn measured_or_baseline(height: u32, baseline: u32) -> u32 {
+    if height == 0 { baseline } else { height }
 }
 
 fn pixels_to_fixed(pixels: f32) -> u32 {
@@ -675,6 +687,27 @@ fn fixed_to_pixels_i64(pixels: i64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_measurements_survive_chunk_boundaries_and_folds() {
+        let mut map = EditorLayoutMap::default();
+        map.configure(CHUNK_LINES + 3, 640.);
+        let h = map.base_line_height();
+        let row = CHUNK_LINES - 1;
+        map.update_line_layout(row, 1, h / 2., 0., 0.);
+        let start = map.line_start_y(row);
+        let next = start + h / 2.;
+        assert_eq!(map.line_height_px(row), h / 2.);
+        assert_eq!(map.line_start_y(row + 1), next);
+        assert_eq!(map.line_at_y(next - 1.), row);
+        assert_eq!(map.line_at_y(next), row + 1);
+        map.set_hidden_ranges(std::iter::once(row..row + 1).collect());
+        assert_eq!(map.line_start_y(row + 1), start);
+        map.set_hidden_ranges(Vec::new());
+        assert_eq!(map.line_start_y(row + 1), next);
+        map.invalidate_line_layout(row);
+        assert_eq!(map.line_start_y(row + 1), start + h);
+    }
 
     #[test]
     fn plot_trailing_height_survives_reflow_moves_with_source_and_respects_folds() {
@@ -848,7 +881,7 @@ mod tests {
 
     #[test]
     fn tab_expansion_round_trips_source_boundaries() {
-        let display = expand_tabs("a\tb".to_owned(), 4);
+        let display = expand_tabs("a\tb".to_owned());
         assert_eq!(display.text, "a   b");
         assert_eq!(display.source_to_display(2), 4);
         assert_eq!(display.display_to_source(4), 2);

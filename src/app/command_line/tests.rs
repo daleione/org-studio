@@ -75,6 +75,8 @@ fn table_command_aliases_flags_and_unavailable_exact_matches() {
         "table-sort --numeric --numeric",
         "table-insert-row --below",
         "org-table-kill-row 2",
+        "table-style unknown",
+        "org-studio.table.style source ruled",
     ] {
         assert!(catalog::validate(query).is_err(), "{query}");
     }
@@ -196,6 +198,73 @@ fn table_keyboard_edits_follow_cells_and_undo_as_one_transaction(cx: &mut gpui::
     editor.update(cx, |e, cx| {
         assert_eq!(source(doc.read(cx)), original);
         assert_eq!(e.selection().head(), ByteOffset(7));
+    });
+}
+
+#[gpui::test]
+fn table_style_palette_marks_the_current_style_and_applies_the_selected_preference(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::settings::EditorTableStyle;
+    cx.update(crate::editor::init);
+    let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
+    let original = "Notes\n\n| Item | Count |\n|------+-------|\n| Pear | 2     |\n";
+    let doc = w.update(cx, |w, cx| install(w, original, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("alt-x");
+    cx.simulate_input("table-style");
+    finish_shell_animation(cx);
+    w.read_with(cx, |w, _| {
+        let s = w.command_line.session.as_ref().unwrap();
+        assert_eq!(
+            s.candidates
+                .iter()
+                .map(|c| c.entry.input.as_str())
+                .collect::<Vec<_>>(),
+            ["table-style ruled", "table-style source"]
+        );
+    });
+    assert!(cx.debug_bounds("command-candidate-checked-0").is_some());
+    assert!(cx.debug_bounds("command-candidate-checked-1").is_none());
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    w.read_with(cx, |w, cx| {
+        assert!(!w.command_line_is_open());
+        assert_eq!(
+            w.workspace_settings().editor_table_style,
+            EditorTableStyle::Source
+        );
+        assert!(!doc.read(cx).is_dirty());
+    });
+    cx.simulate_keystrokes("alt-x");
+    cx.simulate_input("table-style");
+    finish_shell_animation(cx);
+    assert!(cx.debug_bounds("command-candidate-checked-0").is_none());
+    assert!(cx.debug_bounds("command-candidate-checked-1").is_some());
+    cx.simulate_input("   ruled");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    w.read_with(cx, |w, cx| {
+        assert!(!w.command_line_is_open());
+        assert_eq!(
+            w.workspace_settings().editor_table_style,
+            EditorTableStyle::Ruled
+        );
+        assert_eq!(source(doc.read(cx)), original);
+        assert_eq!(
+            &w.command_line.history[..2],
+            ["table-style ruled", "table-style source"]
+        );
+    });
+    cx.update(|window, cx| {
+        window.dispatch_action(
+            Box::new(crate::app::menus::SetTableStyle(EditorTableStyle::Source)),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    w.read_with(cx, |w, _| {
+        assert_eq!(w.editor_table_style, EditorTableStyle::Source)
     });
 }
 
@@ -777,8 +846,8 @@ fn command_line_catalog_resolves_aliases_scopes_and_availability() {
         ),
     ] {
         assert_eq!(
-            catalog::candidates(&all, query, &[])[0].entry.scope,
-            Some(scope)
+            catalog::candidates(&all, query, &[])[0].entry.argument,
+            Some(catalog::TableArgument::Scope(scope))
         );
     }
     assert_eq!(catalog::candidates(&all, "w", &[])[0].entry.input, "save");
@@ -830,8 +899,10 @@ fn command_line_catalog_resolves_aliases_scopes_and_availability() {
         },
     );
     assert!(!reading.iter().any(|entry| matches!(
-        entry.scope,
-        Some(crate::command::TableScope::Current | crate::command::TableScope::Selection)
+        entry.argument,
+        Some(catalog::TableArgument::Scope(
+            crate::command::TableScope::Current | crate::command::TableScope::Selection
+        ))
     )));
     assert!(
         reading
@@ -850,8 +921,13 @@ fn command_line_catalog_resolves_aliases_scopes_and_availability() {
             selection: true,
         },
     );
-    assert!(read_only.iter().all(|entry| entry.scope.is_none()
-        && !matches!(entry.input.as_str(), "save" | "reload" | "undo" | "redo")));
+    assert!(read_only.iter().all(|entry| !matches!(
+        entry.argument,
+        Some(catalog::TableArgument::Scope(_))
+    ) && !matches!(
+        entry.input.as_str(),
+        "save" | "reload" | "undo" | "redo"
+    )));
     assert!(
         catalog::candidates(&read_only, "", &["save".into()])
             .iter()

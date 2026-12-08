@@ -72,6 +72,7 @@ pub enum BuiltinCommand {
     FileTree(FileTreeCommand),
     ExecuteCommand,
     AlignTables,
+    SelectEditorTableStyle,
     RecalculateTable,
     RecalculateBufferTables,
     IterateBufferTables,

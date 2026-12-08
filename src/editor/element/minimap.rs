@@ -209,6 +209,7 @@ pub(super) fn build_minimap(
     let awaiting_layout = active_frame.is_some() && editor.minimap.layout_preparation_pending();
     let mut raster_request = None;
     if !semantics_pending
+        && !editor.table_resize_is_dragging()
         && !awaiting_layout
         && !cached_matches
         && !defer_layout_refinement
@@ -258,6 +259,10 @@ pub(super) fn build_minimap(
             .telemetry
             .note_request(snapshot.revision(), &source_lines);
         raster_request = Some(MinimapRasterRequest {
+            table_style: editor.table_style,
+            table_cache: editor.minimap.table_cache.clone(),
+            table_layouts: editor.table_resize.layouts.clone(),
+            font_size: editor.font_size_px(),
             source_reveals: editor.source_reveals().collect::<Vec<_>>().into(),
             display_options: editor.display_options(path, snapshot),
             key,

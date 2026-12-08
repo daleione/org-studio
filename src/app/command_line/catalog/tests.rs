@@ -5,7 +5,7 @@ fn entry(input: &str, labels: [&str; 2], aliases: &[&str]) -> Entry {
         key: CommandKey::from_index(0),
         input: input.into(),
         description: String::new(),
-        scope: None,
+        argument: None,
         names: labels
             .into_iter()
             .chain(aliases.iter().copied())

@@ -27,6 +27,7 @@ struct SpanStyle {
 pub(in crate::editor) enum EditorColorToken {
     Hidden,
     Foreground,
+    TableLabel,
     InlineCode,
     Verbatim,
     InlineDelimiter,
@@ -60,6 +61,9 @@ impl EditorColorToken {
     pub(in crate::editor) fn resolve(self, theme: &Theme) -> u32 {
         match self {
             Self::Foreground => theme.foreground,
+            Self::TableLabel => {
+                u32::from(rgb(theme.foreground).blend(rgb(theme.accent).opacity(0.48))) >> 8
+            }
             Self::InlineCode => theme.inline_code,
             Self::Verbatim => theme.verbatim,
             Self::InlineDelimiter => {
@@ -267,6 +271,15 @@ pub(in crate::editor) fn semantic_spans(
     text: &str,
     line_style: &EditorLineStyle,
 ) -> Vec<EditorSemanticSpan> {
+    semantic_spans_for_row(path, text, line_style, false)
+}
+
+pub(in crate::editor) fn semantic_spans_for_row(
+    path: &Path,
+    text: &str,
+    line_style: &EditorLineStyle,
+    ruled_body: bool,
+) -> Vec<EditorSemanticSpan> {
     let mut spans = Vec::<(Range<usize>, SpanStyle)>::new();
     let verbatim = matches!(
         line_style.id,
@@ -285,6 +298,21 @@ pub(in crate::editor) fn semantic_spans(
         } else {
             None
         };
+        if ruled_body && let Some(cells) = &table_cells {
+            spans.extend(cells.iter().enumerate().map(|(column, cell)| {
+                (
+                    cell.text_range.clone(),
+                    SpanStyle {
+                        color: Some(if column == 0 {
+                            EditorColorToken::TableLabel
+                        } else {
+                            EditorColorToken::Foreground
+                        }),
+                        ..Default::default()
+                    },
+                )
+            }));
+        }
         let inline_ranges = table_cells
             .iter()
             .flatten()

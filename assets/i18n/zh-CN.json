@@ -1,4 +1,7 @@
 {
+  "editor.table.style": "编辑器表格外观",
+  "editor.table.ruled": "三线表",
+  "editor.table.source": "字符表格",
   "buffer.review.title_save": "保存未完成的工作",
   "buffer.review.title_close": "保存更改？",
   "buffer.review.title_quit": "退出前保存更改？",

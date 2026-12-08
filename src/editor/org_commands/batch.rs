@@ -122,7 +122,7 @@ pub(in crate::editor) fn resize_table(
                 indent: row.indent.clone(),
                 cells: vec![String::new(); columns],
                 separator: true,
-                separator_alignments: vec![(false, false); columns],
+                separator_alignments: vec![SeparatorAlignment::default(); columns],
             };
             new.push_str(newline);
             new.push_str(&aligned_row(&separator, &widths, None, format, None).0);
@@ -255,7 +255,7 @@ pub(crate) fn plan_table_alignment(
         if source_rows_aligned(&source, columns, format) {
             continue;
         }
-        let widths = formatting_widths(&source, &parsed, columns, format);
+        let widths = formatting_widths(&source, &parsed, columns, format, false);
         let before = plan.edits.len();
         for ((range, old), parsed) in rows.into_iter().zip(parsed) {
             let (new, _) = aligned_row(&parsed, &widths, None, format, None);

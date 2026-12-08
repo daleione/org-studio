@@ -1,15 +1,15 @@
-use std::{
-    hash::{Hash, Hasher},
-    ops::Range,
-    path::Path,
-};
+use std::{ops::Range, path::Path};
 
 mod batch;
+mod columns;
+mod completion;
 mod edit;
 mod formula;
 mod typing;
 pub(super) use batch::resize_table;
 pub(crate) use batch::{TableAlignmentPlan, plan_table_alignment};
+pub(super) use columns::{TableColumns, TableStructure, table_columns};
+use columns::{formatting_widths, minimum_table_widths, source_rows_aligned, table_widths};
 pub(super) use edit::EditableTable;
 pub(super) use formula::recalculate as recalculate_table;
 pub(super) use formula::recalculate_buffer_tables;
@@ -24,6 +24,8 @@ use crate::{
     },
     org_syntax::{BlockKind, parse},
 };
+
+use source_table::SeparatorAlignment;
 
 pub(super) type LineCycle = fn(&str) -> Option<(Range<usize>, &'static str)>;
 pub(super) const MIN_RESIZED_COLUMN_WIDTH: usize = 3;
@@ -46,6 +48,21 @@ pub(super) struct EditorCommandContext {
 }
 
 impl EditorCommandContext {
+    pub(super) fn table_cell(
+        line: LineIndex,
+        line_range: ByteRange,
+        format: DocumentFormat,
+        column: usize,
+        character: usize,
+    ) -> Self {
+        Self {
+            line,
+            line_range,
+            format: Some(format),
+            kind: EditorCommandKind::TableCell { column, character },
+        }
+    }
+
     pub(super) fn at(path: &Path, snapshot: &DocumentSnapshot, offset: ByteOffset) -> Option<Self> {
         let headings =
             DocumentFormat::detect(path).map(|format| HeadingIndex::parse(format, snapshot));
@@ -167,17 +184,10 @@ pub(super) fn align_table(
         return None;
     };
     let format = context.format?;
-    let mut start = context.line.0;
-    while start > 0 && table_line(snapshot, start - 1, format).is_some() {
-        start -= 1;
-    }
-    let mut end = context.line.0 + 1;
-    while end < snapshot.len_lines() && table_line(snapshot, end, format).is_some() {
-        end += 1;
-    }
-    let rows = (start..end)
-        .map(|line| table_line(snapshot, line, format))
-        .collect::<Option<Vec<_>>>()?;
+    let (start, rows) = table_rows_at(snapshot, context.line.0, |text| {
+        source_table::is_table_row(text, format)
+    })?;
+    let end = start + rows.len() as u64;
     let parsed = rows
         .iter()
         .map(|row| parse_row(row, format))
@@ -186,44 +196,49 @@ pub(super) fn align_table(
     if columns == 0 {
         return None;
     }
-    let cells = parsed
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| !row.separator)
-        .flat_map(|(row, parsed)| (0..parsed.cells.len()).map(move |column| (row, column)))
-        .collect::<Vec<_>>();
     let current_row = (context.line.0 - start) as usize;
-    let current = cells.iter().position(|cell| *cell == (current_row, column));
-    let mut append_row = false;
+    let row = &parsed[current_row];
+    let in_cell = !row.separator && column < row.cells.len();
+    let data_rows = || {
+        parsed
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !row.separator && !row.cells.is_empty())
+    };
+    let last_cell = |(i, row): (usize, &ParsedRow)| (i, row.cells.len() - 1);
+    let mut insert_row = None;
     let target = match navigation {
         TableNavigation::Stay => (current_row, column.min(columns - 1)),
-        TableNavigation::NextCell => match current {
-            Some(index) if index + 1 < cells.len() => cells[index + 1],
-            Some(_) => {
-                append_row = true;
+        TableNavigation::NextCell if in_cell && column + 1 < row.cells.len() => {
+            (current_row, column + 1)
+        }
+        TableNavigation::NextCell => {
+            if let Some((next, _)) = data_rows().find(|(i, _)| *i > current_row) {
+                (next, 0)
+            } else if in_cell {
+                insert_row = Some(parsed.len());
                 (parsed.len(), 0)
+            } else {
+                data_rows().next().map(|(i, _)| (i, 0)).unwrap_or_default()
             }
-            None => cells
-                .iter()
-                .copied()
-                .find(|(row, _)| *row > current_row)
-                .or_else(|| cells.first().copied())
-                .unwrap_or((0, 0)),
-        },
-        TableNavigation::PreviousCell => current
-            .and_then(|index| {
-                let previous = index.saturating_sub(1);
-                cells.get(previous).copied()
-            })
-            .or_else(|| {
-                cells
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|(row, _)| *row < current_row)
-            })
-            .or_else(|| cells.last().copied())
-            .unwrap_or((0, 0)),
+        }
+        TableNavigation::PreviousCell if in_cell && column > 0 => (current_row, column - 1),
+        TableNavigation::PreviousCell => {
+            if let Some(previous) = data_rows().rfind(|(i, _)| *i < current_row) {
+                last_cell(previous)
+            } else if in_cell {
+                (current_row, 0)
+            } else {
+                data_rows().next_back().map(last_cell).unwrap_or_default()
+            }
+        }
+        TableNavigation::NextRow if format == DocumentFormat::Org => {
+            let next = current_row + 1;
+            if parsed.get(next).is_none_or(|row| row.separator) {
+                insert_row = Some(next);
+            }
+            (next, column.min(columns - 1))
+        }
         TableNavigation::NextRow => parsed
             .iter()
             .enumerate()
@@ -231,7 +246,7 @@ pub(super) fn align_table(
             .find(|(_, row)| !row.separator)
             .map(|(row, _)| (row, column.min(columns - 1)))
             .unwrap_or_else(|| {
-                append_row = true;
+                insert_row = Some(parsed.len());
                 (parsed.len(), column.min(columns - 1))
             }),
     };
@@ -240,20 +255,32 @@ pub(super) fn align_table(
         _ => 0,
     };
     let aligned = source_rows_aligned(&rows, columns, format);
-    let widths = formatting_widths(&rows, &parsed, columns, format);
+    let widths = formatting_widths(&rows, &parsed, columns, format, aligned);
     let numeric_columns =
         (format == DocumentFormat::Org).then(|| org_numeric_columns(&parsed, columns));
+    let mut parsed = parsed;
+    if let Some(index) = insert_row {
+        let blank = ParsedRow {
+            indent: parsed[current_row].indent.clone(),
+            cells: Vec::new(),
+            separator: false,
+            separator_alignments: Vec::new(),
+        };
+        parsed.insert(index, blank);
+    }
     let mut replacement = String::new();
     let mut caret_local = None;
-    for (row_index, row) in parsed.iter().enumerate() {
-        let line = start + row_index as u64;
-        let replacement_start = replacement.len();
-        let caret_position = (row_index == target.0).then_some((target.1, target_character));
-        let (formatted, mut caret) = if aligned {
-            let text = rows[row_index].clone();
+    for (index, row) in parsed.iter().enumerate() {
+        if index > 0 {
+            replacement.push_str(newline);
+        }
+        let caret_position = (index == target.0).then_some((target.1, target_character));
+        let (formatted, mut caret) = if aligned && Some(index) != insert_row {
+            let original = index - usize::from(insert_row.is_some_and(|inserted| inserted < index));
+            let text = &rows[original];
             let caret = caret_position
-                .map(|(column, character)| cell_offset(&text, column, character, format));
-            (text, caret)
+                .map(|(column, character)| cell_offset(text, column, character, format));
+            (text.clone(), caret)
         } else {
             aligned_row(
                 row,
@@ -263,35 +290,23 @@ pub(super) fn align_table(
                 numeric_columns.as_deref(),
             )
         };
-        if navigation != TableNavigation::Stay && row_index == target.0 {
+        if navigation != TableNavigation::Stay && index == target.0 {
             caret = Some(cell_input_offset(&formatted, target.1, format));
         }
-        replacement.push_str(&formatted);
         if let Some(caret) = caret {
-            caret_local = Some(replacement_start + caret);
+            caret_local = Some(replacement.len() + caret);
         }
-        if line + 1 < end {
-            replacement.push_str(newline);
-        }
-    }
-    if append_row {
-        replacement.push_str(newline);
-        let blank = ParsedRow {
-            indent: parsed
-                .get(current_row)
-                .or_else(|| parsed.first())
-                .map_or_else(String::new, |row| row.indent.clone()),
-            cells: Vec::new(),
-            separator: false,
-            separator_alignments: Vec::new(),
-        };
-        let replacement_start = replacement.len();
-        let (formatted, _) = aligned_row(&blank, &widths, None, format, numeric_columns.as_deref());
         replacement.push_str(&formatted);
-        caret_local = Some(replacement_start + cell_input_offset(&formatted, target.1, format));
     }
     let start_range = snapshot.line_content_range(LineIndex(start)).ok()?;
     let end_range = snapshot.line_content_range(LineIndex(end - 1)).ok()?;
+    if navigation == TableNavigation::NextRow
+        && format == DocumentFormat::Org
+        && insert_row == Some(rows.len())
+        && end_range.end.0 == snapshot.len_bytes()
+    {
+        replacement.push_str(newline);
+    }
     let range = ByteRange::new(start_range.start.0, end_range.end.0);
     Some(TableAlignment {
         range,
@@ -304,129 +319,7 @@ struct ParsedRow {
     indent: String,
     cells: Vec<String>,
     separator: bool,
-    separator_alignments: Vec<(bool, bool)>,
-}
-
-fn minimum_table_widths(rows: &[ParsedRow], columns: usize, format: DocumentFormat) -> Vec<usize> {
-    let mut widths = vec![
-        if format == DocumentFormat::Markdown {
-            3
-        } else {
-            1
-        };
-        columns
-    ];
-    for row in rows {
-        if row.separator && format == DocumentFormat::Markdown {
-            for (index, (left, right)) in row.separator_alignments.iter().copied().enumerate() {
-                widths[index] = widths[index].max(3 + usize::from(left) + usize::from(right));
-            }
-        }
-    }
-    widths
-}
-
-fn table_widths(rows: &[ParsedRow], columns: usize, format: DocumentFormat) -> Vec<usize> {
-    let mut widths = minimum_table_widths(rows, columns, format);
-    for row in rows.iter().filter(|row| !row.separator) {
-        for (index, cell) in row.cells.iter().enumerate() {
-            widths[index] = widths[index].max(source_table::text_width(cell, format));
-        }
-    }
-    widths
-}
-
-/// Compare display columns, not byte offsets: Chinese text and escaped/literal pipes
-/// must not make an otherwise aligned table look misaligned.
-fn source_rows_aligned(rows: &[String], columns: usize, format: DocumentFormat) -> bool {
-    let positions = |row: &str| {
-        let mut start = 0;
-        let mut position = 0;
-        source_table::delimiter_offsets(row, format)
-            .into_iter()
-            .map(|offset| {
-                position += source_table::text_width(&row[start..offset], format);
-                start = offset + 1;
-                let current = position;
-                position += 1;
-                current
-            })
-            .collect::<Vec<_>>()
-    };
-    let Some(first) = rows.first().map(|row| positions(row)) else {
-        return false;
-    };
-    first.len() == columns + 1 && rows.iter().all(|row| positions(row) == first)
-}
-
-/// Recover serialized widths when all rows match the formatter's source shape.
-/// This validates the widths; it does not establish an intent to wrap cells.
-fn source_table_widths(
-    source: &[String],
-    rows: &[ParsedRow],
-    columns: usize,
-    format: DocumentFormat,
-) -> Option<Vec<usize>> {
-    let index = rows.iter().position(|row| row.separator).unwrap_or(0);
-    let text = source.get(index)?;
-    let widths = source_row_widths(text, columns, format)?;
-    let natural = table_widths(rows, columns, format);
-    // Short, unfinished fields must not be mistaken for a column resize.
-    if widths
-        .iter()
-        .zip(&natural)
-        .any(|(width, natural)| *width < MIN_RESIZED_COLUMN_WIDTH && width < natural)
-    {
-        return None;
-    }
-    if !source_rows_aligned(source, columns, format) {
-        let canonical = source.iter().zip(rows).all(|(text, row)| {
-            if row.cells.len() != columns {
-                return false;
-            }
-            let cells = source_table::parse_line(text, format).cells;
-            let alignment = cells
-                .iter()
-                .map(|cell| cell.align_right)
-                .collect::<Vec<_>>();
-            aligned_row(row, &widths, None, format, Some(&alignment)).0 == *text
-        });
-        if !canonical {
-            return None;
-        }
-    }
-    Some(widths)
-}
-
-fn source_row_widths(text: &str, columns: usize, format: DocumentFormat) -> Option<Vec<usize>> {
-    let row = source_table::parse_line(text, format);
-    if row.cells.len() != columns {
-        return None;
-    }
-    row.cells
-        .iter()
-        .map(|cell| source_table::text_width(&text[cell.raw_range.clone()], format).checked_sub(2))
-        .collect()
-}
-
-fn formatting_widths(
-    source: &[String],
-    rows: &[ParsedRow],
-    columns: usize,
-    format: DocumentFormat,
-) -> Vec<usize> {
-    let mut widths = table_widths(rows, columns, format);
-    let authored = rows
-        .iter()
-        .position(|row| row.separator)
-        .and_then(|index| source_row_widths(&source[index], columns, format))
-        .or_else(|| source_table_widths(source, rows, columns, format));
-    if let Some(authored) = authored {
-        for (width, authored) in widths.iter_mut().zip(authored) {
-            *width = (*width).max(authored);
-        }
-    }
-    widths
+    separator_alignments: Vec<SeparatorAlignment>,
 }
 
 fn cell_offset(text: &str, column: usize, character: usize, format: DocumentFormat) -> usize {
@@ -464,11 +357,11 @@ fn aligned_row(
     if row.separator {
         for (index, width) in widths.iter().enumerate() {
             if format == DocumentFormat::Markdown {
-                let (left, right) = row
+                let SeparatorAlignment { left, right } = row
                     .separator_alignments
                     .get(index)
                     .copied()
-                    .unwrap_or((false, false));
+                    .unwrap_or_default();
                 output.push(' ');
                 if caret_position.is_some_and(|(column, _)| column == index) {
                     caret = Some(output.len());
@@ -603,51 +496,67 @@ fn parse_row(text: &str, format: DocumentFormat) -> ParsedRow {
 }
 
 fn parse_source_row(text: &str, format: DocumentFormat) -> ParsedRow {
-    let indent = text[..text.len() - text.trim_start().len()].to_owned();
-    let parsed = source_table::parse_line(text, format);
-    let cells = parsed
-        .cells
-        .iter()
-        .map(|cell| text[cell.text_range.clone()].to_owned())
-        .collect();
-    let separator_alignments = parsed
-        .cells
-        .iter()
-        .map(|cell| {
-            (
-                cell.separator_alignment.left,
-                cell.separator_alignment.right,
-            )
-        })
-        .collect();
-    ParsedRow {
-        indent,
-        cells,
-        separator: parsed.separator,
-        separator_alignments,
+    ParsedRow::from_line(text, source_table::parse_line(text, format))
+}
+
+impl ParsedRow {
+    fn resize(&mut self, columns: usize) {
+        self.cells.resize(columns, String::new());
+        self.separator_alignments
+            .resize(columns, SeparatorAlignment::default());
+    }
+
+    fn from_line(text: &str, parsed: source_table::ParsedTableLine) -> Self {
+        let indent = text[..text.len() - text.trim_start().len()].to_owned();
+        let cells = parsed
+            .cells
+            .iter()
+            .map(|cell| text[cell.text_range.clone()].to_owned())
+            .collect();
+        let separator_alignments = parsed
+            .cells
+            .iter()
+            .map(|cell| cell.separator_alignment)
+            .collect();
+        ParsedRow {
+            indent,
+            cells,
+            separator: parsed.separator,
+            separator_alignments,
+        }
     }
 }
 
 fn table_position_at(text: &str, local: usize, format: DocumentFormat) -> (usize, usize) {
-    let parsed = source_table::parse_line(text, format);
-    let local = local.min(text.len());
-    parsed
-        .cells
-        .iter()
-        .enumerate()
-        .find(|(_, cell)| local <= cell.raw_range.end)
-        .map(|(column, cell)| {
-            let byte = local.clamp(cell.text_range.start, cell.text_range.end);
-            let character = text[cell.text_range.start..byte].chars().count();
-            (column, character)
-        })
-        .unwrap_or_else(|| (parsed.cells.len().saturating_sub(1), 0))
+    source_table::parse_line(text, format).position_at(text, local)
 }
 
 fn table_line(snapshot: &DocumentSnapshot, line: u64, format: DocumentFormat) -> Option<String> {
     let range = snapshot.line_content_range(LineIndex(line)).ok()?;
     let text = snapshot.copy_range(range);
     source_table::is_table_row(&text, format).then_some(text)
+}
+
+/// Collect the contiguous source block around point, reading each row once.
+fn table_rows_at(
+    snapshot: &DocumentSnapshot,
+    line: u64,
+    accepts: impl Fn(&str) -> bool,
+) -> Option<(u64, Vec<String>)> {
+    let row_at = |line| {
+        let range = snapshot.line_content_range(LineIndex(line)).ok()?;
+        let text = snapshot.copy_range(range);
+        accepts(&text).then_some(text)
+    };
+    let mut rows = vec![row_at(line)?];
+    let mut start = line;
+    while let Some(text) = start.checked_sub(1).and_then(row_at) {
+        rows.push(text);
+        start -= 1;
+    }
+    rows.reverse();
+    rows.extend((line + 1..snapshot.len_lines()).map_while(row_at));
+    Some((start, rows))
 }
 
 pub(super) fn table_start(
@@ -661,59 +570,6 @@ pub(super) fn table_start(
         start -= 1;
     }
     Some(start)
-}
-
-pub(super) struct TableColumns {
-    pub(super) format: DocumentFormat,
-    pub(super) widths: Vec<usize>,
-    pub(super) minimum_widths: Vec<usize>,
-    pub(super) source_widths: Option<Vec<usize>>,
-    pub(super) aligned: bool,
-    pub(super) source_range: ByteRange,
-    pub(super) source_fingerprint: u64,
-}
-
-pub(super) fn table_columns(
-    snapshot: &DocumentSnapshot,
-    start: u64,
-    format: DocumentFormat,
-) -> Option<TableColumns> {
-    let mut source_rows = Vec::new();
-    let mut line = start;
-    while line < snapshot.len_lines() {
-        let Some(text) = table_line(snapshot, line, format) else {
-            break;
-        };
-        source_rows.push(text);
-        line += 1;
-    }
-    let rows = source_rows
-        .iter()
-        .map(|row| parse_source_row(row, format))
-        .collect::<Vec<_>>();
-    let columns = rows.iter().map(|row| row.cells.len()).max().unwrap_or(0);
-    if columns == 0 {
-        return None;
-    }
-    let widths = table_widths(&rows, columns, format);
-    let minimum_widths = minimum_table_widths(&rows, columns, format);
-    let aligned = source_rows_aligned(&source_rows, columns, format);
-    let source_widths = source_table_widths(&source_rows, &rows, columns, format);
-    let source_range = ByteRange {
-        start: snapshot.line_content_range(LineIndex(start)).ok()?.start,
-        end: snapshot.line_content_range(LineIndex(line - 1)).ok()?.end,
-    };
-    let mut fingerprint = std::hash::DefaultHasher::new();
-    source_rows.hash(&mut fingerprint);
-    Some(TableColumns {
-        format,
-        widths,
-        minimum_widths,
-        source_widths,
-        aligned,
-        source_range,
-        source_fingerprint: fingerprint.finish(),
-    })
 }
 
 #[cfg(test)]
@@ -954,17 +810,6 @@ mod tests {
         let aligned = align_table(&snapshot, &context, "\n", TableNavigation::NextCell).unwrap();
         assert_eq!(aligned.replacement.lines().count(), 10_000);
         assert_eq!(aligned.range.start, ByteOffset(0));
-    }
-
-    #[test]
-    fn return_moves_to_the_same_column_on_the_next_data_row() {
-        let text = "| short | value |\n|-------+-------|\n| longer | next |\n";
-        let snapshot = DocumentSnapshot::from_utf8(text.as_bytes().to_vec()).unwrap();
-        let context =
-            EditorCommandContext::at(Path::new("a.org"), &snapshot, ByteOffset(12)).unwrap();
-        let aligned = align_table(&snapshot, &context, "\n", TableNavigation::NextRow).unwrap();
-        let caret = (aligned.caret.0 - aligned.range.start.0) as usize;
-        assert!(aligned.replacement[caret..].starts_with("next"));
     }
 
     #[test]

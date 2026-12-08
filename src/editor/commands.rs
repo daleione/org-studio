@@ -97,16 +97,13 @@ impl SemanticEditor {
             return None;
         }
         let source = snapshot.copy_range(line_range);
-        if !source.trim_start().starts_with('|') {
-            return None;
-        }
-        let styles = syntax::SparseEditorStyleSnapshot::query_lines(
-            path,
+        if !self.editable_table_line(
             &snapshot,
-            &[line.0],
-            &self.syntax_service,
-        );
-        if styles.snapshot.line(line.0)?.id != syntax::EditorStyleId::Table {
+            line,
+            &source,
+            crate::document::DocumentFormat::Org,
+            cx,
+        ) {
             return None;
         }
         let local = (range.start.0 - line_range.start.0) as usize
@@ -125,52 +122,70 @@ impl SemanticEditor {
         ))
     }
 
+    fn editable_table_line(
+        &self,
+        snapshot: &DocumentSnapshot,
+        line: LineIndex,
+        source: &str,
+        format: crate::document::DocumentFormat,
+        cx: &App,
+    ) -> bool {
+        if !crate::document::table::is_table_row(source, format) {
+            return false;
+        }
+        let path = self.session.read(cx).syntax_path();
+        let styles = syntax::SparseEditorStyleSnapshot::query_lines(
+            path,
+            snapshot,
+            &[line.0],
+            &self.syntax_service,
+        );
+        styles
+            .snapshot
+            .line(line.0)
+            .is_some_and(|style| style.id == syntax::EditorStyleId::Table)
+            && (self.table_style == crate::settings::EditorTableStyle::Source
+                || self
+                    .table_columns(snapshot, line, format)
+                    .is_some_and(|columns| {
+                        columns.structure != org_commands::TableStructure::Incomplete
+                    }))
+    }
+
     fn delete_backward(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
-        if self.is_read_only(cx) {
-            return;
-        }
-        let history_before = self.selection;
-        if self.selection.is_empty() {
-            let snapshot = self.snapshot(cx);
-            let previous = snapshot
-                .previous_grapheme_boundary(self.selection.head())
-                .unwrap_or(self.selection.head());
-            if previous == self.selection.head() {
-                return;
-            }
-            let deleted_utf16 = snapshot
-                .copy_range(ByteRange::new(previous.0, self.selection.head().0))
-                .encode_utf16()
-                .count();
-            self.selection_utf16 =
-                self.selection_utf16.start.saturating_sub(deleted_utf16)..self.selection_utf16.end;
-            self.selection = Selection::new(self.selection.head(), previous);
-        }
-        self.replace_selection_recording("", EditOrigin::DeleteBackward, history_before, cx);
+        self.delete_character(false, cx);
     }
 
     fn delete_forward(&mut self, _: &DeleteForward, _: &mut Window, cx: &mut Context<Self>) {
+        self.delete_character(true, cx);
+    }
+
+    fn delete_character(&mut self, forward: bool, cx: &mut Context<Self>) {
         if self.is_read_only(cx) {
             return;
         }
-        let history_before = self.selection;
-        if self.selection.is_empty() {
+        let before = self.selection;
+        let origin = if forward {
+            EditOrigin::DeleteForward
+        } else {
+            EditOrigin::DeleteBackward
+        };
+        if before.is_empty() {
             let snapshot = self.snapshot(cx);
-            let next = snapshot
-                .next_grapheme_boundary(self.selection.head())
-                .unwrap_or(self.selection.head());
-            if next == self.selection.head() {
+            let caret = before.head();
+            let neighbor = if forward {
+                snapshot.next_grapheme_boundary(caret)
+            } else {
+                snapshot.previous_grapheme_boundary(caret)
+            }
+            .unwrap_or(caret);
+            if neighbor == caret {
                 return;
             }
-            let deleted_utf16 = snapshot
-                .copy_range(ByteRange::new(self.selection.head().0, next.0))
-                .encode_utf16()
-                .count();
-            self.selection_utf16 =
-                self.selection_utf16.start..self.selection_utf16.end + deleted_utf16;
-            self.selection = Selection::new(self.selection.head(), next);
+            self.selection = Selection::new(caret, neighbor);
+            self.sync_selection_utf16(&snapshot);
         }
-        self.replace_selection_recording("", EditOrigin::DeleteForward, history_before, cx);
+        self.replace_selection_recording("", origin, before, cx);
     }
 
     fn move_left(&mut self, _: &MoveLeft, _: &mut Window, cx: &mut Context<Self>) {
@@ -299,7 +314,10 @@ impl SemanticEditor {
                     .vertical_goal_x
                     .get_or_insert_with(|| f32::from(position.x));
                 let y = row.origin_y + position.y + row.line_height * (delta as f32 + 0.5);
-                let mut target = self.hit_test(gpui::point(row.text_origin_x + px(goal_x), y));
+                let mut target = self.source_offset_at(
+                    gpui::point(row.text_origin_x + px(goal_x), y),
+                    HitRow::closest_display_index,
+                );
                 let past_cell_text = row.table_layout.is_some() && {
                     let local_target = row
                         .display
@@ -342,7 +360,10 @@ impl SemanticEditor {
                             } else {
                                 adjacent.visible_bottom - adjacent.line_height / 2.
                             };
-                            target = self.hit_test(gpui::point(row.text_origin_x + px(goal_x), y));
+                            target = self.source_offset_at(
+                                gpui::point(row.text_origin_x + px(goal_x), y),
+                                HitRow::closest_display_index,
+                            );
                         } else if let Ok((_, column)) = snapshot.line_and_column_at(head) {
                             target = snapshot
                                 .byte_at_line_column(LineIndex(line), column)
@@ -458,45 +479,32 @@ impl SemanticEditor {
             return;
         }
         let snapshot = self.snapshot(cx);
+        let path = self.session.read(cx).syntax_path();
         if self.selection.is_empty()
+            && let Some(format) = crate::document::DocumentFormat::detect(path)
             && let Ok(line) = snapshot.line_index_at(self.selection.head())
             && let Ok(range) = snapshot.line_content_range(line)
-            && (self.selection.head() == range.start || self.selection.head() == range.end)
         {
-            let newline = self.session.read(cx).newline_sequence();
-            self.replace_selection(newline, EditOrigin::Newline, cx);
-            return;
-        }
-        let path = self.session.read(cx).syntax_path().to_path_buf();
-        let table_candidate = crate::document::DocumentFormat::detect(&path)
-            .and_then(|format| {
-                let line = snapshot.line_index_at(self.selection.head()).ok()?;
-                let range = snapshot.line_content_range(line).ok()?;
-                Some(crate::document::table::is_table_row(
-                    &snapshot.copy_range(range),
-                    format,
-                ))
-            })
-            .unwrap_or(false);
-        if !table_candidate {
-            let newline = self.session.read(cx).newline_sequence();
-            self.replace_selection(newline, EditOrigin::Newline, cx);
-            return;
-        }
-        if let Some(context) =
-            super::org_commands::EditorCommandContext::at(&path, &snapshot, self.selection.head())
-            && matches!(
-                context.kind,
-                super::org_commands::EditorCommandKind::TableCell { .. }
-            )
-        {
-            self.align_table_from_context(
-                &snapshot,
-                &context,
-                super::org_commands::TableNavigation::NextRow,
-                cx,
-            );
-            return;
+            let text = snapshot.copy_range(range);
+            let local = (self.selection.head().0 - range.start.0) as usize;
+            // Before the first pipe or beyond the last, RET splits the source at point.
+            if !text[..local].trim().is_empty()
+                && !text[local..].trim().is_empty()
+                && self.editable_table_line(&snapshot, line, &text, format, cx)
+            {
+                let row = crate::document::table::parse_line(&text, format);
+                let (column, character) = row.position_at(&text, local);
+                let context = super::org_commands::EditorCommandContext::table_cell(
+                    line, range, format, column, character,
+                );
+                self.align_table_from_context(
+                    &snapshot,
+                    &context,
+                    super::org_commands::TableNavigation::NextRow,
+                    cx,
+                );
+                return;
+            }
         }
         let newline = self.session.read(cx).newline_sequence();
         self.replace_selection(newline, EditOrigin::Newline, cx);
@@ -508,6 +516,14 @@ impl SemanticEditor {
         }
         let snapshot = self.snapshot(cx);
         let path = self.session.read(cx).syntax_path().to_path_buf();
+        if self.table_style == crate::settings::EditorTableStyle::Ruled
+            && self.selection.is_empty()
+            && let Some(change) =
+                self.table_completion(&snapshot, &path, self.session.read(cx).newline_sequence())
+        {
+            self.apply_table_change(&snapshot, change, cx);
+            return;
+        }
         let headings = crate::document::DocumentFormat::detect(&path)
             .map(|_| self.folds.heading_index(&path, &snapshot));
         let Some(context) = super::org_commands::EditorCommandContext::at_with_headings(
@@ -1938,6 +1954,14 @@ impl SemanticEditor {
     }
 
     pub(super) fn hit_test(&self, position: gpui::Point<Pixels>) -> ByteOffset {
+        self.source_offset_at(position, HitRow::pointer_display_index)
+    }
+
+    fn source_offset_at(
+        &self,
+        position: gpui::Point<Pixels>,
+        index_at: fn(&HitRow, gpui::Point<Pixels>) -> usize,
+    ) -> ByteOffset {
         let Some(first) = self.hit_rows.first() else {
             return ByteOffset(0);
         };
@@ -1961,10 +1985,8 @@ impl SemanticEditor {
                 row.range.end
             };
         }
-        let display = row.closest_display_index(gpui::point(
-            position.x - row.text_origin_x,
-            position.y - row.origin_y,
-        ));
+        let local_position = gpui::point(position.x - row.text_origin_x, position.y - row.origin_y);
+        let display = index_at(row, local_position);
         let local = row.display.display_to_source(display);
         ByteOffset(row.range.start.0 + local.min(row.range.len() as usize) as u64)
     }
@@ -2824,8 +2846,9 @@ mod horizontal_scroll_tests {
                 assert!(text_after_caret(editor, cx).starts_with('a'));
 
                 editor.newline(&Newline, window, cx);
-                assert!(text_after_caret(editor, cx).starts_with("ccc"));
-                assert_eq!(editor.snapshot(cx).revision().0, 1);
+                assert!(text_after_caret(editor, cx).starts_with("    |"));
+                assert_eq!(editor.snapshot(cx).line_of_byte(editor.selection.head()), 1);
+                assert_eq!(editor.snapshot(cx).revision().0, 2);
             })
             .unwrap();
     }

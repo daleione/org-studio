@@ -459,3 +459,35 @@ fn marked_row_recalculates_on_table_navigation_in_one_undo_step(cx: &mut gpui::T
     });
     assert_eq!(text, source);
 }
+
+#[gpui::test]
+fn ruled_return_appends_in_the_same_column_before_attached_formulas(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::editor::init);
+    let original = "| # | 4 | 0 |\r\n#+TBLFM: $3=$2*3\r\nAfter";
+    let session = cx.new(|_| {
+        DocumentSession::from_utf8("costs.org".into(), original.as_bytes().to_vec()).unwrap()
+    });
+    let (editor, view) =
+        cx.add_window_view(|_, cx| crate::editor::SemanticEditor::new(session, cx));
+    editor.update(view, |editor, cx| {
+        editor.set_selection(crate::document::Selection::caret(ByteOffset(10)), cx)
+    });
+    let source = |cx: &gpui::App| {
+        let snapshot = editor.read(cx).snapshot(cx);
+        snapshot.copy_range(ByteRange::new(0, snapshot.len_bytes()))
+    };
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    let extended = view.read(source);
+    assert_eq!(cell(&extended, 0, 2), "12");
+    assert_eq!(extended.lines().count(), 4);
+    view.simulate_keystrokes("cmd-z");
+    view.run_until_parked();
+    assert_eq!(view.read(source), original);
+    view.simulate_keystrokes("enter enter");
+    view.simulate_input("Memo");
+    view.run_until_parked();
+    let result = view.read(source);
+    assert_eq!(cell(&result, 2, 2), "Memo");
+    assert!(result.ends_with("|\r\n#+TBLFM: $3=$2*3\r\nAfter"));
+}

@@ -182,10 +182,25 @@ impl RowShaping<'_> {
         let is_table = line_style.id == syntax::EditorStyleId::Table;
         let table_columns = if is_table {
             self.editor
-                .table_columns(self.snapshot, line, self.document_format)
+                .table_geometry_cache
+                .borrow_mut()
+                .display_columns(
+                    self.snapshot,
+                    line,
+                    self.document_format,
+                    self.editor.table_style,
+                )
         } else {
             None
         };
+        let ruled = table_columns.as_ref().and_then(|columns| {
+            crate::editor::table_layout::RuledTableRow::for_line(
+                self.editor.table_style,
+                columns,
+                source_content_range,
+                &display.text,
+            )
+        });
         let font = if is_table {
             crate::typography::table_font()
         } else {
@@ -235,10 +250,11 @@ impl RowShaping<'_> {
                 },
             )
         } else {
-            semantic_row = syntax::semantic_spans(
+            semantic_row = syntax::semantic_spans_for_row(
                 self.editor.session.read(self.cx).syntax_path(),
                 &text,
                 line_style,
+                ruled.is_some_and(|row| !row.header && !row.separator),
             );
             let caret = anchor
                 .filter(|offset| {
@@ -293,6 +309,7 @@ impl RowShaping<'_> {
                 &metrics,
                 self.window.text_system(),
                 crate::editor::table_layout::TableLayoutOptions {
+                    ruled,
                     wrap_width: effective_wrap_width,
                     preferred_widths_em: self
                         .editor
@@ -308,6 +325,9 @@ impl RowShaping<'_> {
                 },
             )
         });
+        if let Some(row) = table_layout.as_ref().and_then(|layout| layout.ruled) {
+            row.apply_metrics(&mut metrics);
+        }
         let row_text_origin_x = row_text_origin_x
             - if self.editor.display_map.soft_wrap()
                 && table_layout
@@ -377,10 +397,12 @@ impl RowShaping<'_> {
             underline: None,
             strikethrough: None,
         };
-        let gutter_layout =
-            self.window
-                .text_system()
-                .shape_line(number, self.font_size, &[gutter_run], None);
+        let gutter_layout = self.window.text_system().shape_line(
+            number,
+            self.font_size.min(px(metrics.line_height)),
+            &[gutter_run],
+            None,
+        );
         let source_line_number_layout = line_style
             .block
             .as_ref()

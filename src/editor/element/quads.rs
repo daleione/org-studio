@@ -148,21 +148,21 @@ fn table_hover_bounds(
         return None;
     }
     let (left, right, top, bottom) = if let Some(table) = &row.table_layout {
-        let mut delimiters = table.fragments.iter().filter(|fragment| fragment.delimiter);
+        let mut delimiters = table.delimiters();
         let (left, right) = if let Some(column) = column {
-            let left = delimiters.clone().nth(column)?;
-            let right = delimiters.nth(column + 1)?;
+            let left = delimiters.nth(column)?;
+            let right = delimiters.next()?;
             (left.x + left.width, right.x)
         } else {
-            let first = delimiters.clone().next()?;
+            let first = delimiters.next()?;
             let last = delimiters.next_back()?;
             (first.x, last.x + last.width)
         };
         (
             row.text_origin_x + left,
             row.text_origin_x + right,
-            row.origin_y,
-            row.origin_y + row.line_height * table.visual_rows,
+            row.visible_top,
+            row.visible_bottom,
         )
     } else {
         let range = if let Some(column) = column {

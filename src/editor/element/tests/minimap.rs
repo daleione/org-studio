@@ -191,3 +191,153 @@ fn minimap_rows_adapt_the_canonical_editor_semantics() {
         assert!(row.block_accent.is_some());
     }
 }
+
+#[gpui::test]
+fn minimap_raster_follows_table_style_and_paints_wrapped_cells(cx: &mut gpui::TestAppContext) {
+    use crate::settings::EditorTableStyle::{Ruled, Source};
+    cx.update(crate::editor::init);
+
+    for (path, separator) in [("catalog.org", "|---+---|"), ("catalog.md", "|---|---|")] {
+        let source = format!(
+            "| Group | Description |\n{separator}\n| A | {} |\n\n| Part | Field |\n| unfinished | second\n",
+            "oak elm ".repeat(18)
+        );
+        let session =
+            cx.new(|_| DocumentSession::from_utf8(path.into(), source.into_bytes()).unwrap());
+        let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+        view.simulate_resize(gpui::size(px(550.), px(500.)));
+        for style in [Ruled, Source, Ruled] {
+            editor.update(view, |editor, cx| editor.set_table_style(style, cx));
+            view.run_until_parked();
+            editor.read_with(view, |editor, _| {
+                assert!(editor.minimap.active_frame_has_complete_layout());
+                let frame = editor.minimap.active_frame().unwrap();
+                let raster = &frame.raster;
+                let image = &raster.image;
+                let width = image.size(0).width.0 as usize;
+                let pixels = image.as_bytes(0).unwrap();
+                let accent = crate::theme::current_theme().accent;
+                let rule_pixel =
+                    |p: &[u8]| p[..3] == [accent as u8, (accent >> 8) as u8, (accent >> 16) as u8];
+                // The two outer rules and header divider each span a continuous band of ink.
+                let mut bands = Vec::new();
+                let mut inside = false;
+                for (y, row) in pixels.chunks_exact(width * 4).enumerate() {
+                    let mut run = 0;
+                    let rule = row.as_chunks::<4>().0.iter().any(|p| {
+                        run = if rule_pixel(p) && matches!(p[3], 173 | 102) {
+                            run + 1
+                        } else {
+                            0
+                        };
+                        run >= 20
+                    });
+                    if rule && !inside {
+                        bands.push(y);
+                    }
+                    inside = rule;
+                }
+                if style == Source {
+                    let unit = raster.line_height * editor.minimap.scale_factor
+                        / frame.layout.base_line_height();
+                    let separator_top = (frame.layout.line_start_y(1) * unit).round() as usize;
+                    let separator_bottom = (frame.layout.line_start_y(2) * unit).round() as usize;
+                    assert!(
+                        pixels
+                            .chunks_exact(width * 4)
+                            .take(separator_bottom)
+                            .skip(separator_top)
+                            .any(|row| row.as_chunks::<4>().0.iter().any(|p| p[3] > 0)),
+                        "{path}: source separator glyphs missing"
+                    );
+                    assert!(
+                        bands.is_empty(),
+                        "{path}: source delimiters became solid rules"
+                    );
+                } else {
+                    assert_eq!(
+                        bands.len(),
+                        3,
+                        "{path}: unexpected horizontal bands {bands:?}"
+                    );
+                    let body = editor.hit_rows.iter().find(|row| row.line.0 == 2).unwrap();
+                    assert!(body.table_layout.as_ref().unwrap().visual_rows >= 3);
+                    let middle = (bands[1] + bands[2]) / 2;
+                    let middle_row = &pixels[middle * width * 4..(middle + 1) * width * 4];
+                    assert!(
+                        middle_row
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .any(|p| rule_pixel(p) && p[3] == 66),
+                        "{path}: internal divider missing from a wrapped row"
+                    );
+                    let has_wrapped_ink = pixels
+                        .chunks_exact(width * 4)
+                        .take(bands[2])
+                        .skip(middle)
+                        .any(|row| {
+                            row.as_chunks::<4>()
+                                .0
+                                .iter()
+                                .any(|p| p[3] > 0 && !rule_pixel(p))
+                        });
+                    assert!(
+                        has_wrapped_ink,
+                        "{path}: wrapped text missing from the lower half of the cell"
+                    );
+                }
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn minimap_shows_wrapped_text_past_the_first_kib_of_an_incomplete_table(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(crate::editor::init);
+    let source = format!("| A | B |\n| item | {}\n", "竹林 meadow ".repeat(160));
+    let session =
+        cx.new(|_| DocumentSession::from_utf8("wrap.org".into(), source.into_bytes()).unwrap());
+    let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+    view.simulate_resize(gpui::size(px(440.), px(500.)));
+    view.run_until_parked();
+    editor.read_with(view, |editor, _| {
+        assert!(editor.minimap.active_frame_has_complete_layout());
+        assert!(
+            editor
+                .hit_rows
+                .iter()
+                .find(|row| row.line.0 == 1)
+                .unwrap()
+                .table_layout
+                .is_none()
+        );
+        let frame = editor.minimap.active_frame().unwrap();
+        let wrap = frame
+            .layout
+            .line_wrap_starts(1)
+            .iter()
+            .position(|&start| start > 1024)
+            .unwrap()
+            + 1;
+        let raster = &frame.raster;
+        let unit = raster.line_height * editor.minimap.scale_factor;
+        let first = (frame.layout.line_start_y(1) / frame.layout.base_line_height()).floor()
+            + wrap as f32
+            - raster.key.first_unit as f32;
+        let width = raster.image.size(0).width.0 as usize;
+        let pixels = raster.image.as_bytes(0).unwrap();
+        let start = (first * unit).round() as usize * width * 4;
+        let end = ((first + 1.) * unit).round() as usize * width * 4;
+        assert!(
+            pixels[start..end]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] > 0),
+            "a measured continuation of the source row was rendered blank"
+        );
+    });
+}

@@ -11,10 +11,94 @@ use crate::org_semantic::display::{InlineDisplayContext, OrgDisplayOptions, proj
 mod metrics;
 pub(super) use metrics::{TableColumnMetrics, TableGeometryCache};
 
+/// Edges belong to document rows, including when just the middle of a table is visible.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RuledTableRow {
+    pub(super) first: bool,
+    pub(super) header: bool,
+    pub(super) separator: bool,
+    pub(super) last: bool,
+}
+
+impl RuledTableRow {
+    pub(super) const EDGE: f32 = 2.;
+    pub(super) const DIVIDER: f32 = 1.;
+
+    pub(super) fn rules(
+        self,
+        table: &TableVisualLayout,
+        origin: Point<Pixels>,
+        extent: Range<Pixels>,
+        line_height: Pixels,
+        mut emit: impl FnMut(Bounds<Pixels>, f32),
+    ) {
+        let mut centers = table
+            .delimiters()
+            .map(|pipe| origin.x + pipe.x + pipe.width / 2.);
+        let (Some(left), Some(right)) = (centers.next(), centers.next_back()) else {
+            return;
+        };
+        let top = extent.start;
+        let height = extent.end - top;
+        let edge = px(Self::EDGE);
+        let divider = px(Self::DIVIDER);
+        let mut line = |x, y, width, height, opacity| {
+            emit(Bounds::new(point(x, y), gpui::size(width, height)), opacity);
+        };
+        for x in centers {
+            line(x - px(0.5), top, px(1.), height, 0.26);
+        }
+        if self.first {
+            line(left, top, right - left, edge, 0.68);
+        }
+        if self.separator {
+            line(
+                left,
+                origin.y + (line_height - divider) / 2.,
+                right - left,
+                divider,
+                0.40,
+            );
+        }
+        if self.last {
+            line(left, extent.end - edge, right - left, edge, 0.68);
+        }
+    }
+
+    /// Leave the same space from either face of a horizontal rule to its neighboring text box.
+    pub(super) fn apply_metrics(self, metrics: &mut syntax::BlockMetrics) {
+        let gap = (metrics.line_height * 0.25).round();
+        if self.first {
+            metrics.before += Self::EDGE + gap;
+        }
+        if self.last {
+            metrics.after += Self::EDGE + gap;
+        }
+        if self.separator {
+            metrics.line_height = gap * 2. + Self::DIVIDER;
+        }
+    }
+
+    pub(super) fn for_line(
+        style: crate::settings::EditorTableStyle,
+        columns: &TableColumns,
+        range: crate::document::ByteRange,
+        text: &str,
+    ) -> Option<Self> {
+        (style == crate::settings::EditorTableStyle::Ruled).then(|| Self {
+            first: range.start == columns.source_range.start,
+            header: columns.is_header(range.start),
+            separator: crate::document::table::is_separator(text),
+            last: range.end == columns.source_range.end,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TableLayoutOptions<'a> {
     pub(super) wrap_width: Option<Pixels>,
     pub(super) preferred_widths_em: Option<&'a [f32]>,
+    pub(super) ruled: Option<RuledTableRow>,
     pub(super) resized: bool,
     pub(super) caret: Option<usize>,
     pub(super) display_options: OrgDisplayOptions,
@@ -85,14 +169,56 @@ pub(crate) struct TableVisualLayout {
     pub(super) visual_rows: usize,
     pub(super) column_widths: Vec<Pixels>,
     pub(super) column_layout: bool,
+    pub(super) ruled: Option<RuledTableRow>,
+    revealed_delimiter: Option<usize>,
     pub(super) metrics: Arc<TableColumnMetrics>,
 }
 
 impl TableVisualLayout {
+    pub(super) fn delimiters(&self) -> impl DoubleEndedIterator<Item = &TableVisualFragment> {
+        self.fragments.iter().filter(|fragment| fragment.delimiter)
+    }
+
+    /// Source delimiters continue down each wrapped line of their row.
+    pub(super) fn painted_fragments(&self) -> impl Iterator<Item = (&TableVisualFragment, usize)> {
+        self.fragments
+            .iter()
+            .filter(|f| !f.delimiter || self.shows_delimiter(f))
+            .map(|f| {
+                let repeats = if f.delimiter && self.ruled.is_none() {
+                    self.visual_rows
+                } else {
+                    1
+                };
+                (f, repeats)
+            })
+    }
+
+    pub(super) fn hides_glyph_at(&self, index: usize) -> bool {
+        self.ruled.is_some_and(|row| {
+            row.separator || {
+                let fragment = self.fragment_for_index(index);
+                fragment.delimiter && !self.shows_delimiter(fragment)
+            }
+        })
+    }
+
+    pub(super) fn shows_delimiter(&self, fragment: &TableVisualFragment) -> bool {
+        self.ruled.is_none() || self.revealed_delimiter == Some(fragment.display_range.start)
+    }
+
     fn fragment_for_index(&self, index: usize) -> &TableVisualFragment {
         self.fragments
             .iter()
-            .find(|fragment| fragment.display_range.contains(&index))
+            .find(|fragment| {
+                fragment.display_range.contains(&index)
+                    || (self.ruled.is_some_and(|row| !row.separator)
+                        && !fragment.delimiter
+                        && fragment.display_range.end == index
+                        && fragment.display_range.start > 0
+                        && fragment.content_range.end == index
+                        && !fragment.layout.text.ends_with(char::is_whitespace))
+            })
             .unwrap_or_else(|| self.fragments.last().expect("tables contain delimiters"))
     }
 
@@ -162,6 +288,38 @@ impl TableVisualLayout {
             .map_or(0, |fragment| fragment.closest_index(position, line_height))
     }
 
+    /// A click in a ruled cell's padding edits that field, including a zero-byte field.
+    /// Keyboard navigation can still address every literal source space and delimiter.
+    pub(super) fn pointer_index(
+        &self,
+        text: &str,
+        position: Point<Pixels>,
+        line_height: Pixels,
+    ) -> usize {
+        let index = self.closest_index_for_position(position, line_height);
+        if self.ruled.is_none_or(|row| row.separator) {
+            return index;
+        }
+        let mut pipes = self.delimiters();
+        let Some(mut left) = pipes.next() else {
+            return index;
+        };
+        if position.x < left.x + left.width / 2. {
+            return index.min(left.display_range.start);
+        }
+        for right in pipes {
+            if position.x < right.x + right.width / 2. {
+                let field = crate::document::table::editable_range(
+                    text,
+                    left.display_range.end..right.display_range.start,
+                );
+                return index.clamp(field.start, field.end);
+            }
+            left = right;
+        }
+        index.max(left.display_range.end)
+    }
+
     /// A source range can occupy several columns with independent wrap positions.
     pub(super) fn range_bounds(
         &self,
@@ -212,6 +370,7 @@ impl TableVisualLayout {
         let TableLayoutOptions {
             wrap_width,
             preferred_widths_em,
+            ruled,
             resized,
             caret,
             display_options,
@@ -251,13 +410,16 @@ impl TableVisualLayout {
             widths.len() == columns.widths.len()
                 && widths.iter().all(|width| width.is_finite() && *width > 0.)
         });
-        let source_widths = columns.source_widths.as_ref();
+        // An unformatted source rule can be much shorter than its actual cells.
+        // Only a formatted or explicitly resized table expresses authored widths.
+        let natural_grid = ruled.is_some() && !columns.aligned && !resized;
+        let source_widths = columns.source_widths.as_ref().filter(|_| !natural_grid);
         let mut widths = preferred.map_or_else(
             || {
                 source_widths.map_or_else(
                     || match columns.format {
-                        DocumentFormat::Org => metrics.raw_widths.clone(),
-                        DocumentFormat::Markdown => metrics.natural_widths.clone(),
+                        DocumentFormat::Org if !natural_grid => metrics.raw_widths.clone(),
+                        _ => metrics.natural_widths.clone(),
                     },
                     |widths| {
                         widths
@@ -290,10 +452,11 @@ impl TableVisualLayout {
         let natural_width =
             indent + pipe * (columns.widths.len() + 1) + widths.iter().copied().sum::<Pixels>();
         let markdown = columns.format == DocumentFormat::Markdown;
-        // Unformatted rows keep their own source spacing, even with short rules
-        // or a narrow viewport. A shared grid belongs to an established layout.
-        let column_layout =
-            columns.aligned || preferred.is_some() || resized && source_widths.is_some();
+        // Source mode leaves unformatted rows at their authored spacing.
+        let column_layout = ruled.is_some()
+            || columns.aligned
+            || preferred.is_some()
+            || resized && source_widths.is_some();
         let constrained = column_layout && wrap_width.is_some_and(|width| natural_width > width);
         if let Some(width) = wrap_width.filter(|_| constrained) {
             let budget = (width - indent - pipe * (columns.widths.len() + 1))
@@ -301,6 +464,15 @@ impl TableVisualLayout {
             fit_columns(&mut widths, budget);
         }
         let separator = crate::document::table::is_separator(text);
+        let revealed_delimiter = caret.and_then(|caret| {
+            // At a structural caret position, show the actual pipe beside point.
+            let index = caret.clamp(delimiters[0], *delimiters.last()?);
+            match delimiters.binary_search(&index) {
+                Ok(i) => Some(delimiters[i]),
+                Err(i) if i > 0 && delimiters[i - 1] + 1 == caret => Some(delimiters[i - 1]),
+                _ => None,
+            }
+        });
         let mut fragments = Vec::with_capacity(delimiters.len() * 2 + 1);
         let shape = |source: gpui::SharedString, source_runs: &[TextRun], width| {
             text_system
@@ -347,13 +519,28 @@ impl TableVisualLayout {
             });
             let end = delimiters.get(column + 1).copied().unwrap_or(text.len());
             let range = start + 1..end;
-            let mut width = widths.get(column).copied().unwrap_or_default();
-            if !range.is_empty() {
+            // Spaces after the closing pipe are outside the grid. Give them their
+            // actual advances so a source caret there has a distinct position.
+            let after_grid = ruled.is_some() && column + 1 == delimiters.len();
+            let mut width = if after_grid && !range.is_empty() {
+                advance(&text[range.clone()])
+            } else {
+                widths.get(column).copied().unwrap_or_default()
+            };
+            if !range.is_empty() || (ruled.is_some() && column + 1 < delimiters.len()) {
                 let raw = &text[range.clone()];
                 let padding = space.min(width / 4.);
                 let content_width = (width - padding * 2.).max(gpui::px(1.));
+                // Org moves point through real padding when backspacing in an empty field.
+                // Preserve those stops even when a manually narrowed column scales them.
+                let blank_field = ruled.is_some() && !separator && raw.bytes().all(|b| b == b' ');
                 let trim_padding = column_layout
+                    && !after_grid
+                    && !blank_field
                     && (markdown
+                        || (natural_grid
+                            && !(raw.starts_with(char::is_whitespace)
+                                && raw.ends_with(char::is_whitespace)))
                         || metrics
                             .raw_widths
                             .get(column)
@@ -424,12 +611,13 @@ impl TableVisualLayout {
                                 .into(),
                             &preview_runs,
                             // Floating-point sums can round down an exact fit.
-                            (column_layout && wrap_width.is_some())
+                            (column_layout && wrap_width.is_some() && !blank_field && !after_grid)
                                 .then_some(text_width + px(0.01)),
                         ),
                         false,
                     )
                 };
+                let scaled_source = scaled_source || (blank_field && layout.width() > width);
                 if scaled_source {
                     let mut run = runs.first().cloned().unwrap_or_default();
                     run.len = layout.text.len();
@@ -493,6 +681,8 @@ impl TableVisualLayout {
             visual_rows,
             column_widths: widths,
             column_layout,
+            ruled,
+            revealed_delimiter,
             metrics: metrics.clone(),
         }))
     }

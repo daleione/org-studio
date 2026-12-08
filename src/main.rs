@@ -266,7 +266,10 @@ fn main() {
                 Some(DOCUMENT_WORKSPACE_KEY_CONTEXT),
             ),
         ]);
-        cx.set_menus(org_studio::app::application_menus(settings.language));
+        cx.set_menus(org_studio::app::application_menus(
+            settings.language,
+            settings.editor_table_style,
+        ));
         cx.intercept_keystrokes(WorkspaceWindow::intercept_fullscreen_escape)
             .detach();
         cx.intercept_keystrokes(WorkspaceWindow::intercept_quick_open_shortcuts)

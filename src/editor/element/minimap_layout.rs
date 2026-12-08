@@ -10,12 +10,12 @@ use crate::document::{ByteOffset, LineIndex, TextSnapshot};
 use crate::editor::{SemanticEditor, layout_map::EditorLayoutMap, syntax};
 
 use super::blocks::editor_block_wrap_width;
+use super::minimap_table::MinimapTableShaper;
 use super::rows::visible_source_lines;
 use super::text::folded_display_text;
 use crate::editor::inline_image::{
     INLINE_IMAGE_VERTICAL_PADDING, image_sizing, resolved_image_size,
 };
-use crate::editor::table_layout::{TableGeometryCache, TableVisualLayout};
 
 pub(super) struct MinimapLayoutPreparationRequest {
     pub(super) key: crate::editor::minimap::PreparedLayoutKey,
@@ -30,6 +30,7 @@ pub(super) struct MinimapLayoutPreparationRequest {
     pub(super) theme: crate::theme::Theme,
     pub(super) fold_markers: Arc<std::collections::HashSet<u64>>,
     table_layouts: crate::editor::table_resize::ResizedTableLayouts,
+    table_cache: Arc<std::sync::Mutex<crate::editor::table_layout::TableGeometryCache>>,
 }
 
 pub(super) fn prepare_minimap_layout_request(
@@ -69,6 +70,7 @@ pub(super) fn prepare_minimap_layout_request(
         inline_images: editor.inline_image_previews,
         inline_image_overrides: inline_image_overrides.into(),
         inline_image_resource_generation: editor.inline_image_cache.borrow().resource_generation,
+        table_style: editor.table_style,
         table_layout_revision: editor.table_resize.revision,
     };
     let epoch = editor.minimap.reserve_layout_preparation(key.clone())?;
@@ -87,6 +89,7 @@ pub(super) fn prepare_minimap_layout_request(
         theme: *crate::theme::current_theme(),
         fold_markers: editor.fold_markers.clone(),
         table_layouts: editor.table_resize.layouts.clone(),
+        table_cache: editor.minimap.table_cache.clone(),
     })
 }
 
@@ -132,8 +135,17 @@ pub(super) fn schedule_minimap_layout_preparation(
             .iter()
             .copied()
             .collect::<std::collections::HashMap<_, _>>();
-        let mut tables = TableGeometryCache::default();
-        let format = crate::document::DocumentFormat::from_path(&request.key.path);
+        let tables = MinimapTableShaper {
+            path: &request.key.path,
+            snapshot: &request.snapshot,
+            text_system: &text_system,
+            theme: &request.theme,
+            style: request.key.table_style,
+            font_size: f32::from(request.font_size),
+            display_options: request.key.display_options,
+            reveals: &request.key.source_reveals,
+            resized: &request.table_layouts,
+        };
 
         for chunk_start in (0..line_count).step_by(YIELD_LINE_INTERVAL as usize) {
             if cancellation_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
@@ -212,6 +224,18 @@ pub(super) fn schedule_minimap_layout_preparation(
                     metrics.line_height = height;
                     metrics.after = INLINE_IMAGE_VERTICAL_PADDING;
                     (1, Vec::new())
+                } else if line_style.id == syntax::EditorStyleId::Table
+                    && !folded
+                    && let Some(table) = tables.shape(
+                        &request.table_cache,
+                        &layout,
+                        line,
+                        &source_line,
+                        line_style,
+                        &mut metrics,
+                    )
+                {
+                    (table.visual_rows, Vec::new())
                 } else {
                     let mut display = source_line.display;
                     let reveal = crate::editor::presentation::local_reveals(
@@ -255,46 +279,13 @@ pub(super) fn schedule_minimap_layout_preparation(
                     let runs = crate::typography::cjk_runs(&text, runs, line_style.id.font_role());
                     let shaped_font_size = px(f32::from(request.font_size) * metrics.font_scale);
                     let effective_wrap_width = request.key.soft_wrap.then_some(px(row_wrap_width));
-                    let columns = if is_table {
-                        tables.columns(&request.snapshot, LineIndex(line_number), format)
-                    } else {
-                        None
-                    };
-                    let table = columns.and_then(|columns| {
-                        let metrics = tables.measure(
-                            &request.snapshot,
-                            &columns,
-                            font,
-                            shaped_font_size,
-                            &text_system,
-                            request.key.display_options,
-                        );
-                        TableVisualLayout::shape(
-                            &text,
-                            &runs,
-                            &columns,
-                            &metrics,
-                            &text_system,
-                            crate::editor::table_layout::TableLayoutOptions {
-                                wrap_width: effective_wrap_width,
-                                resized: request.table_layouts.contains(&columns),
-                                display_options: request.key.display_options,
-                                reveal: &reveal,
-                                ..Default::default()
-                            },
-                        )
-                    });
                     let wrapped = text_system
                         .shape_text(text, shaped_font_size, &runs, effective_wrap_width, None)
                         .ok()
                         .and_then(|lines| lines.into_iter().next())
                         .unwrap_or_default();
-                    let visual_rows = table
-                        .as_ref()
-                        .map_or(wrapped.wrap_boundaries().len() + 1, |table| {
-                            table.visual_rows
-                        });
-                    let wrap_starts = (1..if table.is_some() { 1 } else { visual_rows })
+                    let visual_rows = wrapped.wrap_boundaries().len() + 1;
+                    let wrap_starts = (1..visual_rows)
                         .map(|visual_row| {
                             let display_index = wrapped
                                 .index_for_position(
