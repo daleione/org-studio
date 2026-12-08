@@ -855,7 +855,6 @@ pub(crate) fn render_table_row(
         .when(horizontal_rules, |element| {
             element.hover(|hover| hover.bg(rgb(palette.hover)))
         })
-        .font_family(style.typography.body_family)
         .text_size(px(style.typography.relative_size(1.0, 12.0) * zoom))
         .line_height(px(style.typography.relative_line_height(3.0, 18.0) * zoom))
         .text_color(rgb(palette.foreground))
