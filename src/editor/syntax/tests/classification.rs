@@ -129,6 +129,36 @@ fn markdown_fences_follow_commonmark_closing_and_opening_rules() {
 }
 
 #[test]
+fn json_fences_agree_with_body_lookup_on_long_headers_and_cr_lines() {
+    let path = Path::new("catalog.md");
+    let invalid = format!("```json {} `\nplain text", "x".repeat(5000));
+    let snapshot = DocumentSnapshot::from_utf8(invalid.into_bytes()).unwrap();
+    let cache = EditorSyntaxService::default();
+    for range in [0..2, 1..2] {
+        let styles = EditorStyleSnapshot::for_lines(path, &snapshot, range, &cache);
+        assert!(!styles.lines.last().unwrap().is_json());
+    }
+    for (path, opener, closer) in [
+        (path, "```json", "```"),
+        (Path::new("catalog.org"), "#+begin_src json", "#+end_src"),
+    ] {
+        let body = "[\r  1, 2\r]\r";
+        let source = format!("{opener}\r{body}{closer}\rTail");
+        let snapshot = DocumentSnapshot::from_utf8(source.into_bytes()).unwrap();
+        let range = source_block_body(&snapshot, path, ByteOffset(0)).unwrap();
+        assert_eq!(snapshot.copy_range(range), body);
+        let styles = EditorStyleSnapshot::for_lines(path, &snapshot, 2..3, &cache);
+        assert_eq!(
+            styles.lines[0]
+                .source_block_header(&snapshot)
+                .unwrap()
+                .start,
+            ByteOffset(0)
+        );
+    }
+}
+
+#[test]
 fn long_markdown_table_rows_keep_their_source_style() {
     let source = format!("| {} | value |\n", "a".repeat(5_000));
     let snapshot = DocumentSnapshot::from_utf8(source.into_bytes()).unwrap();

@@ -1,4 +1,8 @@
 {
+  "editor.json.items": "{n} items",
+  "editor.json.item": "{n} item",
+  "editor.json.fields": "{n} fields",
+  "editor.json.field": "{n} field",
   "editor.table.style": "Editor Table Appearance",
   "editor.table.ruled": "Ruled Table",
   "editor.table.source": "Source Characters",

@@ -22,6 +22,7 @@ pub(super) fn build_frame(
     let started_at = Instant::now();
     let snapshot = host.read(cx).snapshot(cx);
     host.update(cx, |editor, cx| {
+        editor.prepare_json_folds(&snapshot, cx);
         editor.sync_display_layout(&snapshot, cx);
         editor.minimap.update_snapshot(&snapshot);
         editor.minimap.scale_factor = window.scale_factor().max(1.0);
@@ -121,13 +122,13 @@ pub(super) fn build_frame(
     );
 
     let (
-        rows,
+        mut rows,
         tag_pill_quads,
         swatch_quads,
         hover_quads,
         selection_quads,
         link_hits,
-        caret,
+        mut caret,
         mut image_resize_handles,
     ) = {
         let mut shaping = RowShaping {
@@ -151,6 +152,8 @@ pub(super) fn build_frame(
             marked,
             scroll_y,
             fold_frame,
+            gutter_right: bounds.left() + px(gutter_width),
+            path: &editor_path,
             text_origin_x,
             wrap_width,
             inline_images: &inline_images,
@@ -246,7 +249,23 @@ pub(super) fn build_frame(
         window,
         cx,
     );
+    let json_summaries = if rows.iter().any(|row| row.json_fold) {
+        super::json_summary::prepaint(
+            host,
+            &mut rows,
+            caret.as_mut(),
+            Bounds::from_corners(
+                point(bounds.left() + px(gutter_width), bounds.top()),
+                point(bounds.right() - px(minimap_visual_width), bounds.bottom()),
+            ),
+            window,
+            cx,
+        )
+    } else {
+        Vec::new()
+    };
     PrepaintState {
+        json_summaries,
         #[cfg(feature = "benchmarks")]
         started_at,
         rows,

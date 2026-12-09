@@ -333,7 +333,7 @@ pub(super) fn prepare_block_chrome(
         top: f32::from(row.hit.visible_top),
         bottom: f32::from(row.hit.visible_bottom),
         active: row.active,
-        folded: row.folded,
+        folded: row.folded && !row.json_fold,
     }));
     let mut backgrounds =
         editor_block_backgrounds(&segments, block_left, block_content_right, theme);

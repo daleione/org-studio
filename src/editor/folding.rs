@@ -1,9 +1,17 @@
+mod json;
+pub(super) use json::{JsonFoldSummary, SummaryEntry, SummaryKind};
+
 use crate::document::{
-    ByteOffset, DocumentFormat, DocumentId, DocumentSnapshot, HeadingIndex, LineCursor, LineIndex,
+    ByteOffset, DocumentFormat, DocumentId, DocumentSnapshot, HeadingIndex, LineIndex,
     LocalVisibility, OutlineHeading, Revision, RevisionDelta, RevisionRange, TextSnapshot,
     global_outline_visibility, next_local_visibility,
 };
-use std::{cell::RefCell, collections::HashSet, path::Path, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
 
 pub(super) use crate::document::GlobalVisibility;
 
@@ -14,6 +22,9 @@ pub(super) struct EditorFoldState {
     headings: Vec<FoldedHeading>,
     blocks: Vec<FoldedBlock>,
     pub(super) global: GlobalVisibility,
+    json_tree: Option<json::JsonFoldTree>,
+    json_build_pending: bool,
+    embedded_json: RefCell<BTreeMap<u64, (u64, json::JsonFoldTree)>>,
     heading_cache: RefCell<Option<CachedHeadingIndex>>,
 }
 
@@ -23,6 +34,7 @@ struct FoldedHeading {
 }
 
 struct FoldedBlock {
+    json: bool,
     source: RevisionRange,
 }
 
@@ -71,6 +83,41 @@ impl EditorFoldProjection {
 }
 
 impl super::SemanticEditor {
+    pub(super) fn prepare_json_folds(
+        &mut self,
+        snapshot: &DocumentSnapshot,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if !is_json(self.session.read(cx).syntax_path())
+            || self.folds.json_build_pending
+            || self
+                .folds
+                .json_tree
+                .as_ref()
+                .is_some_and(|tree| tree.matches(snapshot))
+        {
+            return;
+        }
+        self.folds.json_build_pending = true;
+        let snapshot = snapshot.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { json::JsonFoldTree::parse(&snapshot, None) });
+        cx.spawn(async move |editor, cx| {
+            let tree = task.await;
+            let _ = editor.update(cx, |editor, cx| {
+                editor.folds.json_build_pending = false;
+                if is_json(editor.session.read(cx).syntax_path())
+                    && tree.matches(&editor.snapshot(cx))
+                {
+                    editor.folds.json_tree = Some(tree);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn has_fold_marker(&self, line: u64) -> bool {
         self.fold_animation
             .as_ref()
@@ -87,6 +134,17 @@ impl super::SemanticEditor {
     ) {
         self.finish_fold_animation();
         let path = self.session.read(cx).syntax_path();
+        if DocumentFormat::detect(path).is_some() {
+            let lines = self
+                .folds
+                .blocks
+                .iter()
+                .filter(|b| b.json)
+                .map(|b| snapshot.line_of_byte(b.source.range.start))
+                .collect::<Vec<_>>();
+            self.folds
+                .prepare_json_lines(path, snapshot, &lines, &self.syntax_service);
+        }
         let projection = self.folds.projection_revealing(path, snapshot, reveal);
         self.apply_fold_view(Arc::new(projection));
     }
@@ -178,23 +236,133 @@ impl EditorFoldState {
         }
     }
 
-    /// Toggle an Org begin/end block or Markdown fence only from its opening boundary. Tabs inside
-    /// the body remain normal editing input, especially for indentation-sensitive source blocks.
+    pub(super) fn prepare_embedded_json(
+        &self,
+        path: &Path,
+        snapshot: &DocumentSnapshot,
+        line: u64,
+        style: &super::syntax::EditorLineStyle,
+    ) {
+        if !style.is_json()
+            || style.block.is_none()
+            || self.with_json_tree(line, |_| Some(())).is_some()
+        {
+            return;
+        }
+        if DocumentFormat::detect(path).is_none() {
+            return;
+        }
+        let Some(header) = style.source_block_header(snapshot) else {
+            return;
+        };
+        let start = snapshot.line_of_byte(header.end);
+        self.embedded_json
+            .borrow_mut()
+            .entry(start)
+            .or_insert_with(|| {
+                let body = super::syntax::source_block_body(snapshot, path, header.start)
+                    .expect("classified source block");
+                let last = snapshot
+                    .line_of_byte(ByteOffset(body.end.0.saturating_sub(1).max(body.start.0)));
+                (last, json::JsonFoldTree::parse_range(snapshot, body, None))
+            });
+    }
+
+    fn with_json_tree<T>(
+        &self,
+        line: u64,
+        f: impl FnOnce(&json::JsonFoldTree) -> Option<T>,
+    ) -> Option<T> {
+        if let Some(tree) = &self.json_tree {
+            return f(tree);
+        }
+        let embedded = self.embedded_json.borrow();
+        let (_, (end, tree)) = embedded.range(..=line).next_back()?;
+        if line > *end {
+            return None;
+        }
+        f(tree)
+    }
+
+    pub(super) fn prepare_json_lines(
+        &self,
+        path: &Path,
+        snapshot: &DocumentSnapshot,
+        lines: &[u64],
+        syntax: &super::syntax::EditorSyntaxService,
+    ) {
+        if lines.is_empty() || DocumentFormat::detect(path).is_none() {
+            return;
+        }
+        let styles =
+            super::syntax::SparseEditorStyleSnapshot::query_lines(path, snapshot, lines, syntax)
+                .snapshot;
+        for &line in lines {
+            if let Some(style) = styles.line(line) {
+                self.prepare_embedded_json(path, snapshot, line, style);
+            }
+        }
+    }
+
+    pub(super) fn json_summary(&self, line: u64) -> Option<Arc<JsonFoldSummary>> {
+        self.with_json_tree(line, |tree| tree.summary(line))
+    }
+
+    pub(super) fn json_item_hint(
+        &self,
+        line: u64,
+        index: usize,
+        language: crate::i18n::Language,
+    ) -> Option<String> {
+        self.with_json_tree(line, |tree| tree.item_hint(line, index, language))
+    }
+
+    pub(super) fn open_json_item(&mut self, line: u64, index: usize) -> Option<ByteOffset> {
+        let (target, open) = self.with_json_tree(line, |tree| {
+            let target = tree.summary(line)?.entries.get(index)?.offset;
+            Some((
+                target,
+                tree.enclosing_containers(target)
+                    .collect::<std::collections::BTreeSet<_>>(),
+            ))
+        })?;
+        self.blocks
+            .retain(|block| !open.contains(&block.source.range.start));
+        Some(target)
+    }
+
+    pub(super) fn json_disclosure(&self, line: u64) -> bool {
+        self.with_json_tree(line, |tree| tree.region(line))
+            .is_some()
+    }
+
     pub(super) fn toggle_block(
         &mut self,
         path: &Path,
         snapshot: &DocumentSnapshot,
         line: u64,
     ) -> bool {
-        if !is_block_boundary_candidate(path, snapshot, line) {
-            return false;
+        if is_json(path) {
+            // A keypress can arrive before the initial background parse completes.
+            if !self
+                .json_tree
+                .as_ref()
+                .is_some_and(|tree| tree.matches(snapshot))
+            {
+                self.json_tree = Some(json::JsonFoldTree::parse(snapshot, None));
+            }
         }
-        let Some(region) = block_regions(path, snapshot)
-            .into_iter()
-            .find(|region| region.start_line == line && region.end_line > line + 1)
-        else {
-            return false;
-        };
+        let json = self.with_json_tree(line, |tree| tree.region(line));
+        let region = json.or_else(|| {
+            is_block_boundary_candidate(path, snapshot, line)
+                .then(|| {
+                    markup_block_regions(path, snapshot)
+                        .into_iter()
+                        .find(|r| r.start_line == line && r.end_line > line + 1)
+                })
+                .flatten()
+        });
+        let Some(region) = region else { return false };
         if let Some(index) = self
             .blocks
             .iter()
@@ -203,13 +371,20 @@ impl EditorFoldState {
             self.blocks.remove(index);
         } else {
             self.blocks.push(FoldedBlock {
+                json: json.is_some(),
                 source: snapshot.revision_range(region.source),
             });
         }
         true
     }
 
-    pub(super) fn apply_delta(&mut self, delta: &RevisionDelta) {
+    pub(super) fn apply_delta(&mut self, delta: &RevisionDelta, snapshot: &DocumentSnapshot) {
+        if let Some(tree) = &mut self.json_tree {
+            tree.update(delta, snapshot);
+        }
+        self.embedded_json
+            .get_mut()
+            .retain(|_, (last, tree)| tree.retain_embedded_prefix(*last, delta, snapshot));
         self.heading_cache.take();
         self.headings = self
             .headings
@@ -231,7 +406,10 @@ impl EditorFoldState {
                 delta
                     .map_range(block.source)
                     .ok()
-                    .map(|source| FoldedBlock { source })
+                    .map(|source| FoldedBlock {
+                        source,
+                        json: block.json,
+                    })
             })
             .collect();
     }
@@ -258,7 +436,7 @@ impl EditorFoldState {
                 self.set_heading_visibility(snapshot, range, LocalVisibility::Subtree);
             }
             self.blocks
-                .retain(|block| block.source.range.start != range.start);
+                .retain(|block| snapshot.line_of_byte(block.source.range.start) != line);
         }
     }
 
@@ -343,12 +521,21 @@ impl EditorFoldState {
             }
         }
         if !self.blocks.is_empty() {
-            let regions = block_regions(path, snapshot);
+            let regions = std::cell::OnceCell::new();
             for folded in &self.blocks {
-                if let Some(region) = regions
-                    .iter()
-                    .find(|region| region.source.start == folded.source.range.start)
-                    && region.start_line + 1 < region.end_line
+                let anchor = folded.source.range.start;
+                let line = snapshot.line_of_byte(anchor);
+                let region = if folded.json {
+                    self.with_json_tree(line, |tree| tree.region(line))
+                } else {
+                    regions
+                        .get_or_init(|| markup_block_regions(path, snapshot))
+                        .iter()
+                        .find(|r| r.start_line == line && r.end_line > line + 1)
+                        .copied()
+                };
+                if let Some(region) = region
+                    && region.source.start == anchor
                 {
                     hidden.push(region.start_line + 1..region.end_line);
                     markers.insert(region.start_line);
@@ -433,26 +620,28 @@ impl EditorFoldState {
     }
 }
 
-pub(super) fn is_block_boundary_candidate(
-    path: &Path,
-    snapshot: &DocumentSnapshot,
-    line: u64,
-) -> bool {
+pub(super) fn is_json(path: &Path) -> bool {
+    crate::syntax_highlighting::language_for_path(path) == Some("json")
+}
+
+fn is_block_boundary_candidate(path: &Path, snapshot: &DocumentSnapshot, line: u64) -> bool {
+    let Some(format) = DocumentFormat::detect(path) else {
+        return false;
+    };
     let Ok(range) = snapshot.line_content_range(LineIndex(line)) else {
         return false;
     };
     let text = snapshot.copy_range(range);
     let trimmed = text.trim_start();
-    match DocumentFormat::detect(path) {
-        Some(DocumentFormat::Org) => trimmed
+    match format {
+        DocumentFormat::Org => trimmed
             .get(.."#+begin_".len())
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("#+begin_")),
-        Some(DocumentFormat::Markdown) => crate::document::markdown::fence_open(&text).is_some(),
-        None => false,
+        DocumentFormat::Markdown => crate::document::markdown::fence_open(&text).is_some(),
     }
 }
 
-fn block_regions(path: &Path, snapshot: &DocumentSnapshot) -> Vec<BlockRegion> {
+fn markup_block_regions(path: &Path, snapshot: &DocumentSnapshot) -> Vec<BlockRegion> {
     match DocumentFormat::detect(path) {
         Some(DocumentFormat::Org) => org_block_regions(snapshot),
         Some(DocumentFormat::Markdown) => markdown_fenced_block_regions(snapshot),
@@ -485,11 +674,9 @@ fn is_foldable_org_block(kind: &crate::org_syntax::BlockKind) -> bool {
 }
 
 fn markdown_fenced_block_regions(snapshot: &DocumentSnapshot) -> Vec<BlockRegion> {
-    let mut cursor = LineCursor::new(snapshot);
     let mut open: Option<(char, usize, crate::document::ByteRange, u64)> = None;
     let mut regions = Vec::new();
-    let mut line_number = 0_u64;
-    while let Some(line) = cursor.next_line() {
+    for (line_number, line) in (0..).zip(snapshot.text_lines(0..snapshot.len_lines())) {
         let logical = line.text.trim_end_matches(['\r', '\n']);
         if let Some((marker, count, source, start_line)) = open {
             if crate::document::markdown::fence_close(logical, marker, count) {
@@ -506,7 +693,6 @@ fn markdown_fenced_block_regions(snapshot: &DocumentSnapshot) -> Vec<BlockRegion
                 .unwrap_or(line.range);
             open = Some((marker, count, source, line_number));
         }
-        line_number += 1;
     }
     if let Some((_, _, source, start_line)) = open {
         regions.push(BlockRegion {
@@ -757,6 +943,34 @@ mod tests {
     }
 
     #[test]
+    fn embedded_json_cache_survives_later_edits_and_expires_with_the_fence() {
+        let source = b"```json\n[\n  {}, {}\n]\n```\nNotes";
+        let path = Path::new("collections.md");
+        let mut buffer = DocumentBuffer::from_utf8(source.to_vec()).unwrap();
+        let mut folds = EditorFoldState::default();
+        let syntax = crate::editor::syntax::EditorSyntaxService::default();
+        folds.prepare_json_lines(path, &buffer.snapshot(), &[1], &syntax);
+        let original = folds.json_summary(1).unwrap();
+        for (line, replacement, keep) in [(5, "More notes", true), (4, "", false)] {
+            let snapshot = buffer.snapshot();
+            let range = snapshot.line_content_range(LineIndex(line)).unwrap();
+            let delta = buffer
+                .commit(EditTransaction::new(
+                    snapshot.revision(),
+                    vec![TextEdit::new(range, replacement)],
+                ))
+                .unwrap();
+            folds.apply_delta(&delta, &buffer.snapshot());
+            assert_eq!(
+                folds
+                    .json_summary(1)
+                    .is_some_and(|s| Arc::ptr_eq(&s, &original)),
+                keep
+            );
+        }
+    }
+
+    #[test]
     fn local_fold_follows_its_heading_across_edits_above_it() {
         let source = b"intro\n* One\nbody\n** Child\nchild body\n* Two\ntail\n".to_vec();
         let mut buffer = DocumentBuffer::from_utf8(source).unwrap();
@@ -770,7 +984,7 @@ mod tests {
                 vec![TextEdit::new(ByteRange::new(0, 0), "new\n")],
             ))
             .unwrap();
-        folds.apply_delta(&delta);
+        folds.apply_delta(&delta, &buffer.snapshot());
 
         assert_eq!(folds.hidden_ranges(org(), &buffer.snapshot()), vec![3..6]);
     }
@@ -901,7 +1115,7 @@ mod tests {
                 vec![TextEdit::new(ByteRange::new(0, 0), "new\n")],
             ))
             .unwrap();
-        folds.apply_delta(&delta);
+        folds.apply_delta(&delta, &buffer.snapshot());
 
         assert_eq!(folds.hidden_ranges(org(), &buffer.snapshot()), vec![3..5]);
     }

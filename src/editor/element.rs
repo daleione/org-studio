@@ -24,6 +24,7 @@ mod blocks;
 mod buttons;
 mod cookie;
 mod inline_images;
+mod json_summary;
 mod minimap;
 mod minimap_layout;
 mod minimap_raster;
@@ -145,6 +146,7 @@ pub struct PrepaintState {
     started_at: Instant,
     rows: Vec<PaintRow>,
     plots: Vec<gpui::AnyElement>,
+    json_summaries: Vec<json_summary::SummaryRow>,
     plot_output_errors: Vec<gpui::AnyElement>,
     block_backgrounds: Vec<PaintQuad>,
     tag_pills: Vec<PaintQuad>,

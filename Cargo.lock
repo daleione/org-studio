@@ -4578,6 +4578,7 @@ dependencies = [
  "tokio",
  "tracing",
  "trash",
+ "tree-sitter",
  "tree-sitter-bash",
  "tree-sitter-c",
  "tree-sitter-cpp",

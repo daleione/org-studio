@@ -279,3 +279,454 @@ fn folding_slides_wrapped_rows_and_gutter_as_one_block(cx: &mut gpui::TestAppCon
         }
     }
 }
+
+#[gpui::test]
+fn json_gutter_and_tab_share_nested_folds_and_search_reveal(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::editor::init);
+    let text = "[\n  {\n    \"enabled\": true\n  }, {\n    \"enabled\": false\n  }\n]";
+    let session =
+        cx.new(|_| DocumentSession::from_utf8("entries.json".into(), text.into()).unwrap());
+    let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+    view.run_until_parked();
+    let click = |line: u64, view: &mut gpui::VisualTestContext| {
+        let center = editor.read_with(view, |e, _| {
+            e.hit_rows
+                .iter()
+                .find(|r| r.line.0 == line)
+                .and_then(|r| r.fold_disclosure)
+                .expect("visible toggle")
+                .center()
+        });
+        view.simulate_mouse_down(center, gpui::MouseButton::Left, Modifiers::default());
+        view.simulate_mouse_up(center, gpui::MouseButton::Left, Modifiers::default());
+    };
+    let settle = |view: &mut gpui::VisualTestContext| {
+        editor.update(view, |e, cx| {
+            e.finish_fold_animation();
+            cx.notify()
+        });
+        view.run_until_parked();
+    };
+    click(1, view);
+    settle(view);
+    editor.read_with(view, |e, _| {
+        assert!(e.display_map.is_hidden(2));
+        assert!(
+            e.hit_rows
+                .iter()
+                .any(|r| r.line.0 == 3 && r.fold_disclosure.is_some())
+        );
+    });
+    // The caret is still on the root line, so Tab folds the parent.
+    view.simulate_keystrokes("tab");
+    settle(view);
+    editor.update(view, |e, cx| {
+        assert!(e.has_fold_marker(0));
+        assert!(!e.display_map.is_hidden(6));
+        let hit = e.snapshot(cx).line_content_range(LineIndex(2)).unwrap();
+        e.search_preview(Arc::from([hit]), Some(hit), cx);
+        assert!(!e.display_map.is_hidden(2));
+        e.search_finish(true, cx);
+        assert!(e.has_fold_marker(0));
+    });
+    view.run_until_parked();
+    click(0, view);
+    settle(view);
+    editor.update(view, |e, cx| {
+        assert!(e.has_fold_marker(1));
+        assert!(!e.display_map.is_hidden(3));
+        assert_eq!(
+            e.snapshot(cx)
+                .copy_range(crate::document::ByteRange::new(0, text.len() as u64)),
+            text
+        );
+        let scalar = e.snapshot(cx).line_content_range(LineIndex(4)).unwrap();
+        e.set_selection(Selection::caret(scalar.start), cx);
+    });
+    view.simulate_keystrokes("tab");
+    editor.read_with(view, |e, cx| {
+        let snapshot = e.snapshot(cx);
+        assert!(
+            snapshot
+                .copy_range(snapshot.line_content_range(LineIndex(4)).unwrap())
+                .starts_with('\t')
+        );
+        assert!(e.has_fold_marker(1));
+    });
+}
+
+#[gpui::test]
+fn json_summary_badge_opens_its_item_and_preserves_other_local_folds(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(crate::editor::init);
+    let source = "[\n  {\n    \"id\": 1\n  },\n  {\n    \"id\": 2\n  }\n]";
+    let session =
+        cx.new(|_| DocumentSession::from_utf8("trees.json".into(), source.into()).unwrap());
+    let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+    view.run_until_parked();
+    for line in [1, 4, 0] {
+        editor.update(view, |e, cx| {
+            let offset = e
+                .snapshot(cx)
+                .line_content_range(LineIndex(line))
+                .unwrap()
+                .start;
+            e.set_selection(Selection::caret(offset), cx);
+        });
+        view.simulate_keystrokes("tab");
+        assert_eq!(view.debug_bounds("json-fold-item-0-1").is_some(), line == 0);
+        editor.update(view, |e, cx| {
+            e.finish_fold_animation();
+            cx.notify()
+        });
+        view.run_until_parked();
+    }
+    let badge = view
+        .debug_bounds("json-fold-item-0-1")
+        .expect("second array item");
+    view.simulate_mouse_move(badge.center(), None, Modifiers::default());
+    view.executor()
+        .advance_clock(std::time::Duration::from_millis(550));
+    view.run_until_parked();
+    assert!(view.debug_bounds("json-fold-tooltip").is_some());
+    view.simulate_mouse_down(
+        badge.center(),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    view.simulate_mouse_up(
+        badge.center(),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    // The expanding row has neither the collapsed summary nor a temporary ellipsis.
+    editor.update(view, |e, cx| {
+        e.fold_animation.as_mut().unwrap().progress = 0.5;
+        cx.notify();
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("json-fold-item-0-1").is_none());
+    editor.read_with(view, |e, _| {
+        assert_eq!(e.hit_rows[0].fold_summary_width, px(0.));
+    });
+    editor.update(view, |e, cx| {
+        e.finish_fold_animation();
+        let snapshot = e.snapshot(cx);
+        assert_eq!(e.selection.head().0, source.rfind('{').unwrap() as u64);
+        assert!(e.has_fold_marker(1));
+        assert!(!e.has_fold_marker(4));
+        assert!(e.display_map.is_hidden(2));
+        assert!(!e.display_map.is_hidden(5));
+        assert_eq!(
+            snapshot.copy_range(crate::document::ByteRange::new(0, snapshot.len_bytes())),
+            source
+        );
+        cx.notify();
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("json-fold-item-0-1").is_none());
+}
+
+#[gpui::test]
+fn json_folds_animate_dots_only_when_no_summary_is_available(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::editor::init);
+    for (path, source, line, width, has_summary) in [
+        (
+            "fields.json",
+            "{\n  \"seeds\": 1, \"leaves\": 2\n}",
+            0,
+            500.,
+            true,
+        ),
+        (
+            "values.org",
+            "#+begin_src json\n[\n  true, false, null\n]\n#+end_src",
+            1,
+            500.,
+            true,
+        ),
+        (
+            "counts.md",
+            "```json\n[\n  {}, {}, {}, {}, {}, {}, {}\n]\n```",
+            1,
+            200.,
+            true,
+        ),
+        ("unfinished.json", "[\n  1, , 2\n]", 0, 500., false),
+    ] {
+        let session =
+            cx.new(|_| DocumentSession::from_utf8(path.into(), source.as_bytes().into()).unwrap());
+        let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+        editor.update(view, |e, cx| {
+            e.set_minimap(false, None, cx);
+            let start = e
+                .snapshot(cx)
+                .line_content_range(LineIndex(line))
+                .unwrap()
+                .start;
+            e.set_selection(Selection::caret(start), cx);
+        });
+        view.simulate_resize(gpui::size(px(width), px(400.)));
+        view.run_until_parked();
+        for collapse in [true, false] {
+            view.simulate_keystrokes("tab");
+            let mut widths = Vec::new();
+            for progress in [0., 0.33, 0.67, 1.] {
+                editor.update(view, |e, _| {
+                    e.fold_animation.as_mut().unwrap().progress = progress
+                });
+                view.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let row = editor
+                        .read(cx)
+                        .hit_rows
+                        .iter()
+                        .find(|row| row.line.0 == line)
+                        .unwrap();
+                    assert_eq!(row.layout.text.as_ref(), row.display.text);
+                    widths.push(row.fold_summary_width);
+                });
+            }
+            editor.update(view, |e, cx| {
+                e.finish_fold_animation();
+                cx.notify();
+            });
+            view.run_until_parked();
+            editor.read_with(view, |e, _| {
+                let row = e.hit_rows.iter().find(|row| row.line.0 == line).unwrap();
+                assert_eq!(row.fold_summary_width > px(0.), collapse, "{path}");
+                if has_summary {
+                    assert_eq!(widths, [row.fold_summary_width; 4], "{path}");
+                } else {
+                    if !collapse {
+                        widths.reverse();
+                    }
+                    assert_eq!(widths[0], px(0.));
+                    assert!(widths.windows(2).all(|step| step[0] < step[1]), "{path}");
+                }
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn minimap_wraps_json_fold_headers_like_the_editor(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::editor::init);
+    for (path, header, footer) in [
+        ("index.json", "", ""),
+        ("index.org", "#+begin_src json\n", "\n#+end_src"),
+        ("index.md", "```json\n", "\n```"),
+    ] {
+        let source =
+            format!("{header}{{\n  \"archived_collections\": [\n    1, 2\n  ]\n}}{footer}");
+        let line = LineIndex(if header.is_empty() { 1 } else { 2 });
+        let session =
+            cx.new(|_| DocumentSession::from_utf8(path.into(), source.into_bytes()).unwrap());
+        let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+        view.simulate_resize(gpui::size(px(800.), px(400.)));
+        view.run_until_parked();
+        let width = editor.update(view, |e, cx| {
+            let row = e.hit_rows.iter().find(|row| row.line == line).unwrap();
+            // Enough room for the source, but not for one additional dot.
+            let width = px(800.) - row.layout.wrap_width.unwrap()
+                + row.layout.unwrapped_layout.width
+                + px(1.);
+            e.set_selection(Selection::caret(row.range.end), cx);
+            width
+        });
+        view.simulate_keystrokes("tab");
+        editor.update(view, |e, cx| {
+            e.finish_fold_animation();
+            cx.notify();
+        });
+        view.simulate_resize(gpui::size(width, px(400.)));
+        view.run_until_parked();
+        editor.read_with(view, |e, _| {
+            let row = e.hit_rows.iter().find(|row| row.line == line).unwrap();
+            assert!(e.has_fold_marker(line.0));
+            assert!(row.layout.wrap_boundaries().is_empty(), "{path}");
+            assert!(e.minimap.active_frame_has_complete_layout());
+            let frame = e.minimap.active_frame().unwrap();
+            assert!(frame.layout.is_hidden(line.0 + 1));
+            assert!(frame.layout.line_wrap_starts(line.0).is_empty(), "{path}");
+        });
+    }
+}
+
+#[gpui::test]
+fn folded_array_summary_fits_one_line_when_the_window_narrows(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::editor::init);
+    let source = format!("[\n{}\n]", ["{}"; 6].join(",\n"));
+    let session =
+        cx.new(|_| DocumentSession::from_utf8("groups.json".into(), source.into_bytes()).unwrap());
+    let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+    let after_bracket = crate::document::ByteOffset(1);
+    editor.update(view, |e, cx| {
+        e.set_minimap(false, None, cx);
+        e.set_selection(Selection::caret(after_bracket), cx);
+    });
+    view.simulate_resize(gpui::size(px(550.), px(300.)));
+    view.run_until_parked();
+    view.simulate_keystrokes("tab");
+    editor.update(view, |e, cx| {
+        e.finish_fold_animation();
+        cx.notify()
+    });
+    view.run_until_parked();
+    let first = view.debug_bounds("json-fold-item-0-0").unwrap();
+    let last = view.debug_bounds("json-fold-item-0-5").unwrap();
+    editor.read_with(view, |e, _| {
+        let row = &e.hit_rows[0];
+        let caret = e.painted_caret_bounds().unwrap();
+        assert!(caret.left() >= last.right());
+        assert_eq!(e.hit_test(caret.center()), after_bracket);
+        assert_eq!(e.selection.head(), after_bracket);
+        let (start, end) = row.positions_for_display_range(0..1).unwrap();
+        assert!(row.text_origin_x + start.x < first.left());
+        assert!(row.text_origin_x + end.x <= first.left());
+        let (insertion, _) = row.positions_for_display_range(1..1).unwrap();
+        assert!((row.text_origin_x + insertion.x - caret.left()).abs() < px(0.01));
+    });
+    view.simulate_keystrokes("left");
+    editor.read_with(view, |e, _| {
+        assert!(e.painted_caret_bounds().unwrap().right() <= first.left());
+    });
+    view.simulate_keystrokes("right");
+    let closing_y = |view: &gpui::VisualTestContext| {
+        editor.read_with(view, |e, _| {
+            e.hit_rows.iter().find(|r| r.line.0 == 7).unwrap().origin_y
+        })
+    };
+    let bottom = closing_y(view);
+    let width = last.right() - px(12.);
+    view.simulate_resize(gpui::size(width, px(300.)));
+    view.run_until_parked();
+    assert_eq!(first, view.debug_bounds("json-fold-item-0-0").unwrap());
+    assert!(view.debug_bounds("json-fold-item-0-5").is_none());
+    assert_eq!(bottom, closing_y(view));
+    editor.read_with(view, |e, _| {
+        assert!(e.painted_caret_bounds().unwrap().right() <= width);
+    });
+}
+
+#[gpui::test]
+fn embedded_json_items_use_host_offsets_and_keep_both_fold_levels_independent(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(crate::editor::init);
+    for (filename, opener, closer) in [
+        (
+            "collections.org",
+            "#+begin_src JSON :results silent",
+            "#+end_src",
+        ),
+        ("collections.md", "~~~~json", "~~~~"),
+    ] {
+        let source = format!(
+            "目录\r\n{opener}\r\n[\r\n  {{\r\n    \"name\": \"Oak\"\r\n  }}, {{\r\n    \"name\": \"Ash\"\r\n  }}\r\n]\r\n{closer}\r\nTail"
+        );
+        let session = cx.new(|_| {
+            DocumentSession::from_utf8(filename.into(), source.as_bytes().into()).unwrap()
+        });
+        let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+        view.simulate_resize(gpui::size(px(650.), px(520.)));
+        view.run_until_parked();
+        let settle = |view: &mut gpui::VisualTestContext| {
+            editor.update(view, |e, cx| {
+                e.finish_fold_animation();
+                cx.notify()
+            });
+            view.run_until_parked();
+        };
+        let fold = |line, view: &mut gpui::VisualTestContext| {
+            editor.update(view, |e, cx| {
+                let start = e
+                    .snapshot(cx)
+                    .line_content_range(LineIndex(line))
+                    .unwrap()
+                    .start;
+                e.set_selection(Selection::caret(start), cx);
+            });
+            view.simulate_keystrokes("tab");
+            settle(view);
+        };
+        editor.read_with(view, |e, _| {
+            let arrows: Vec<_> = e
+                .hit_rows
+                .iter()
+                .filter(|r| r.fold_disclosure.is_some())
+                .map(|r| r.line.0)
+                .collect();
+            assert_eq!(arrows, [2, 3, 5], "{filename}");
+        });
+        fold(3, view);
+        fold(2, view);
+        assert!(view.debug_bounds("json-fold-item-2-1").is_some());
+        fold(1, view);
+        assert!(view.debug_bounds("json-fold-item-2-1").is_none());
+        fold(1, view);
+        let badge = view.debug_bounds("json-fold-item-2-1").unwrap();
+        editor.read_with(view, |e, _| {
+            assert_eq!(
+                e.folds
+                    .json_item_hint(2, 1, crate::i18n::Language::English)
+                    .unwrap(),
+                "$[1]  ·  name: \"Ash\""
+            )
+        });
+        view.simulate_click(badge.center(), Modifiers::default());
+        settle(view);
+        editor.update(view, |e, cx| {
+            assert_eq!(
+                e.selection.head().0,
+                source.rfind('{').unwrap() as u64,
+                "{filename}"
+            );
+            assert!(e.has_fold_marker(3));
+            assert!(!e.has_fold_marker(2));
+            e.set_selection(Selection::caret(crate::document::ByteOffset(0)), cx);
+        });
+        view.simulate_keystrokes("enter");
+        settle(view);
+        editor.read_with(view, |e, _| {
+            assert!(
+                e.has_fold_marker(4),
+                "{filename}: inner fold followed an edit above the block"
+            );
+            assert!(e.display_map.is_hidden(5));
+        });
+    }
+}
+
+#[gpui::test]
+fn embedded_json_never_pairs_delimiters_across_code_blocks(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::editor::init);
+    for (filename, json, other, end) in [
+        (
+            "ranges.org",
+            "#+begin_src json",
+            "#+begin_src rust",
+            "#+end_src",
+        ),
+        ("ranges.md", "```json", "```rust", "```"),
+    ] {
+        let text = format!(
+            "{json}\n[\n0\n{end}\n{json}\n]\n{end}\n{other}\n[\n0\n]\n{end}\n[\n0\n]\n{json}\n[\n1\n]"
+        );
+        let session = cx.new(|_| DocumentSession::from_utf8(filename.into(), text.into()).unwrap());
+        let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+        view.simulate_resize(gpui::size(px(600.), px(1000.)));
+        view.run_until_parked();
+        editor.read_with(view, |e, _| {
+            let arrows: Vec<_> = e
+                .hit_rows
+                .iter()
+                .filter(|r| r.fold_disclosure.is_some())
+                .map(|r| r.line.0)
+                .collect();
+            assert_eq!(arrows, [16], "{filename}");
+        });
+    }
+}

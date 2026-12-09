@@ -264,8 +264,11 @@ pub(super) fn schedule_minimap_layout_preparation(
                     let objects = std::mem::take(&mut presentation.objects);
                     let projection = presentation.apply(&mut spans);
                     display = display.then(projection);
-                    let text: gpui::SharedString =
-                        folded_display_text(display.text.clone(), folded).into();
+                    let text: gpui::SharedString = folded_display_text(
+                        display.text.clone(),
+                        line_style.inline_fold_marker(folded),
+                    )
+                    .into();
                     let is_table = line_style.id == syntax::EditorStyleId::Table;
                     let font = if is_table {
                         crate::typography::table_font()

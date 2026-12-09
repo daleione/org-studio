@@ -194,11 +194,20 @@ impl DocumentSnapshot {
 
     pub fn line_content_range(&self, line: LineIndex) -> Result<ByteRange, CoordinateError> {
         let mut range = self.line_range(line)?;
-        if range.end > range.start && self.rope.byte(range.end.0 as usize - 1) == b'\n' {
-            range.end.0 -= 1;
-            if range.end > range.start && self.rope.byte(range.end.0 as usize - 1) == b'\r' {
-                range.end.0 -= 1;
-            }
+        if line.0 + 1 < self.len_lines() {
+            let end = range.end.0 as usize;
+            // Ropey keeps each logical terminator, including CRLF, within one chunk.
+            let (chunk, start, _, _) = self.rope.chunk_at_byte(end - 1);
+            let tail = &chunk[..end - start];
+            let terminator_len = if tail.ends_with("\r\n") {
+                2
+            } else {
+                tail.chars()
+                    .next_back()
+                    .expect("nonempty terminated line")
+                    .len_utf8()
+            };
+            range.end.0 -= terminator_len as u64;
         }
         Ok(range)
     }
@@ -279,6 +288,20 @@ mod tests {
             snapshot.utf16_to_byte(Utf16Offset(2)),
             Err(CoordinateError::InvalidUtf16Boundary(Utf16Offset(2)))
         );
+    }
+
+    #[test]
+    fn line_content_excludes_each_logical_terminator() {
+        for ending in [
+            "\n", "\r\n", "\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}",
+        ] {
+            let source = format!("é{ending}{ending}末");
+            let snapshot = DocumentSnapshot::from_utf8(source.into_bytes()).unwrap();
+            for (line, expected) in ["é", "", "末"].into_iter().enumerate() {
+                let range = snapshot.line_content_range(LineIndex(line as u64)).unwrap();
+                assert_eq!(snapshot.copy_range(range), expected);
+            }
+        }
     }
 
     #[test]

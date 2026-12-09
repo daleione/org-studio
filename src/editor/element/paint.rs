@@ -78,6 +78,25 @@ pub(super) fn paint_frame(
                     window,
                     cx,
                 );
+                if let (Some(hit), Some(hitbox)) =
+                    (row.hit.fold_disclosure, &row.fold_disclosure_hitbox)
+                {
+                    window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+                    let center = point(hit.center().x, row.hit.origin_y + row.hit.line_height / 2.);
+                    let mut arrow = gpui::PathBuilder::stroke(px(1.4));
+                    let points = if row.folded {
+                        [(-2., -4.), (2., 0.), (-2., 4.)]
+                    } else {
+                        [(-4., -2.), (0., 2.), (4., -2.)]
+                    };
+                    let [a, b, c] = points.map(|(x, y)| center + point(px(x), px(y)));
+                    arrow.move_to(a);
+                    arrow.line_to(b);
+                    arrow.line_to(c);
+                    if let Ok(path) = arrow.build() {
+                        crate::document_preview::path(window, path, gpui::rgb(theme.line_number));
+                    }
+                }
                 if row.visual_rows > 1 {
                     paint_continuation_markers(
                         window,
@@ -276,6 +295,9 @@ pub(super) fn paint_frame(
                     } else {
                         paint(window);
                     }
+                }
+                for summary in &mut state.json_summaries {
+                    summary.paint(window, cx);
                 }
                 for error in &mut state.plot_output_errors {
                     error.paint(window, cx);

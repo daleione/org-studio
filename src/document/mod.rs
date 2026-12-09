@@ -214,6 +214,22 @@ impl DocumentSnapshot {
         self.document_id
     }
 
+    /// Iterate logical lines with the same boundaries as `line_range`, including their terminators.
+    pub(crate) fn text_lines(&self, lines: Range<u64>) -> impl Iterator<Item = TextLine<'_>> {
+        let start = lines.start.min(self.len_lines()) as usize;
+        self.rope
+            .lines_at(start)
+            .take(lines.end.saturating_sub(lines.start) as usize)
+            .scan(self.rope.line_to_byte(start) as u64, |offset, line| {
+                let start = *offset;
+                *offset += line.len_bytes() as u64;
+                Some(TextLine {
+                    range: ByteRange::new(start, *offset),
+                    text: line.into(),
+                })
+            })
+    }
+
     pub(super) fn from_rope(
         document_id: DocumentId,
         rope: Rope,

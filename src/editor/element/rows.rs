@@ -33,6 +33,8 @@ pub(super) struct RowShaping<'a> {
     pub(super) marked: Option<ByteRange>,
     pub(super) scroll_y: f32,
     pub(super) fold_frame: FoldFrame<'a>,
+    pub(super) gutter_right: Pixels,
+    pub(super) path: &'a std::path::Path,
     pub(super) text_origin_x: Pixels,
     pub(super) wrap_width: f32,
     pub(super) inline_images: &'a HashMap<u64, InlineImage>,
@@ -81,7 +83,6 @@ impl RowShaping<'_> {
             .fold_animation
             .as_ref()
             .and_then(|animation| animation.transitioning_marker_dots(line_number));
-        let reserve_marker = folded || marker_dots.is_some();
         let fallback_style;
         let line_style = if self.generated {
             fallback_style = syntax::EditorLineStyle::pending_fallback(source_content_range);
@@ -93,6 +94,13 @@ impl RowShaping<'_> {
             fallback_style = syntax::EditorLineStyle::pending_fallback(source_content_range);
             &fallback_style
         };
+        self.editor
+            .folds
+            .prepare_embedded_json(self.path, self.snapshot, line_number, line_style);
+        let json_fold = (line_style.is_json() || self.styles_pending || self.generated)
+            && self.editor.folds.json_disclosure(line_number);
+        let reserve_marker =
+            line_style.inline_fold_marker(!json_fold && (folded || marker_dots.is_some()));
         let is_table = line_style.id == syntax::EditorStyleId::Table;
         let table_columns = if is_table {
             self.editor
@@ -218,7 +226,8 @@ impl RowShaping<'_> {
                 base_run.len = text.len();
                 marked_display = local_marked(self.marked, content_range, &display);
             }
-            if let Some(visible) = marker_dots
+            if reserve_marker
+                && let Some(visible) = marker_dots
                 && visible < crate::editor::folding::FOLD_MARKER.len()
             {
                 // Shape the complete suffix at every step so its wrap position stays fixed.
@@ -470,6 +479,21 @@ impl RowShaping<'_> {
             layout,
             table_layout,
             inline_image_preview: inline_image.is_some(),
+            fold_summary_width: px(0.),
+            fold_disclosure: json_fold
+                .then(|| {
+                    Bounds::from_corners(
+                        point(
+                            self.gutter_right - px(GUTTER_PADDING),
+                            origin_y.max(visible_top),
+                        ),
+                        point(
+                            self.gutter_right,
+                            (origin_y + px(metrics.line_height)).min(visible_bottom),
+                        ),
+                    )
+                })
+                .filter(|bounds| bounds.size.height > px(0.)),
         };
 
         // The grip sits inside the image's bottom-right corner; a fold
@@ -731,7 +755,11 @@ impl RowShaping<'_> {
             }
         }
         self.rows.push(PaintRow {
+            json_fold,
             preview_runs: runs,
+            fold_disclosure_hitbox: hit
+                .fold_disclosure
+                .map(|bounds| self.window.insert_hitbox(bounds, HitboxBehavior::Normal)),
             hit,
             gutter_layout,
             source_line_number_layout,

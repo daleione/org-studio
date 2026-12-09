@@ -94,8 +94,10 @@ pub(super) struct InlineImageResizeHandlePaint {
 }
 
 pub(super) struct PaintRow {
+    pub(super) json_fold: bool,
     pub(super) preview_runs: Arc<[gpui::TextRun]>,
     pub(super) hit: HitRow,
+    pub(super) fold_disclosure_hitbox: Option<Hitbox>,
     pub(super) gutter_layout: ShapedLine,
     pub(super) source_line_number_layout: Option<ShapedLine>,
     pub(super) shape_key: ShapeKey,

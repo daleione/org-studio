@@ -261,6 +261,9 @@ pub(super) struct HitRow {
     pub(super) table_layout: Option<Arc<TableVisualLayout>>,
     pub(super) formula_layout: Option<Arc<crate::document_preview::inline::InlineLayout>>,
     pub(super) inline_image_preview: bool,
+    pub(super) fold_disclosure: Option<Bounds<Pixels>>,
+    /// Measured trailing annotation, included only in the line-end caret position.
+    pub(super) fold_summary_width: Pixels,
 }
 
 /// A display index resolved to the original layout, caret position and paint origin.
@@ -286,7 +289,11 @@ impl HitRow {
     }
 
     pub(super) fn position_for_display_index(&self, index: usize) -> Option<Point<Pixels>> {
-        self.position_for_display_index_with_bias(index, Bias::Right)
+        let mut position = self.position_for_display_index_with_bias(index, Bias::Right)?;
+        if index == self.display.text.len() {
+            position.x += self.fold_summary_width;
+        }
+        Some(position)
     }
 
     fn position_for_display_index_with_bias(
@@ -546,6 +553,7 @@ struct EditorFoldAnimation {
     revision: u64,
     blocks: fold_frame::FoldBlocks,
     changing_markers: HashSet<u64>,
+    reveal_item: Option<ByteOffset>,
     target: Arc<folding::EditorFoldProjection>,
     direction: FoldDirection,
     anchor: FoldScrollAnchor,
@@ -1117,7 +1125,7 @@ impl SemanticEditor {
                 } else if delta.edits.len() != 1 && !retain_inline_geometry {
                     this.display_map.invalidate_layout_from(first_line);
                 }
-                this.folds.apply_delta(delta);
+                this.folds.apply_delta(delta, &snapshot);
                 this.refresh_fold_view(&snapshot, None, cx);
                 this.sync_plot_layout(&snapshot, wrap_width, viewport_height, cx);
                 let anchor_line = mapped_anchor
@@ -1966,6 +1974,7 @@ mod tests {
             revision: 1,
             blocks: fold_frame::FoldBlocks::new(std::iter::once(1..3).collect()),
             changing_markers: HashSet::from([0]),
+            reveal_item: None,
             target: Arc::new(folding::EditorFoldProjection {
                 hidden_ranges: std::iter::once(1..3).collect(),
                 marker_lines: HashSet::from([0]),

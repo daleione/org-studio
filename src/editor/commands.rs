@@ -557,19 +557,63 @@ impl SemanticEditor {
                 }
             }
             _ => {
-                if !super::folding::is_block_boundary_candidate(&path, &snapshot, context.line.0) {
-                    self.replace_selection("\t", EditOrigin::Typing, cx);
-                    return;
-                }
-                self.finish_fold_animation();
-                if self.folds.toggle_block(&path, &snapshot, context.line.0) {
-                    let target = self.folds.projection(&path, &snapshot);
-                    self.animate_fold_layout(target, context.line.0, window, cx);
-                } else {
+                if !self.toggle_block_at(&path, &snapshot, context.line.0, window, cx) {
                     self.replace_selection("\t", EditOrigin::Typing, cx);
                 }
             }
         }
+    }
+
+    fn toggle_block_at(
+        &mut self,
+        path: &std::path::Path,
+        snapshot: &DocumentSnapshot,
+        line: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.folds
+            .prepare_json_lines(path, snapshot, &[line], &self.syntax_service);
+        if !self.folds.toggle_block(path, snapshot, line) {
+            return false;
+        }
+        self.finish_fold_animation();
+        let target = self.folds.projection(path, snapshot);
+        self.normalize_selection_for_fold(snapshot, &target);
+        self.animate_fold_layout(target, line, window, cx);
+        true
+    }
+
+    pub(super) fn select_json_item(
+        &mut self,
+        line: u64,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_composition(cx);
+        self.finish_fold_animation();
+        if !self.has_fold_marker(line) {
+            return;
+        }
+        let Some(offset) = self.folds.open_json_item(line, index) else {
+            return;
+        };
+        let snapshot = self.snapshot(cx);
+        let item_line = snapshot.line_of_byte(offset);
+        let target = self.folds.projection_revealing(
+            self.session.read(cx).syntax_path(),
+            &snapshot,
+            Some(item_line..item_line + 1),
+        );
+        self.animate_fold_layout(target, line, window, cx);
+        self.set_selection(Selection::caret(offset), cx);
+        if let Some(animation) = self.fold_animation.as_mut() {
+            animation.reveal_item = Some(offset);
+        } else {
+            self.pending_reveal_caret = true;
+        }
+        window.focus(&self.focus_handle, cx);
     }
 
     pub(super) fn finish_fold_animation(&mut self) {
@@ -577,6 +621,7 @@ impl SemanticEditor {
             return;
         };
         self.apply_fold_projection(animation.target, animation.anchor);
+        self.pending_reveal_caret |= animation.reveal_item == Some(self.selection.head());
     }
 
     fn animate_fold_layout(
@@ -627,6 +672,7 @@ impl SemanticEditor {
             revision,
             blocks: super::fold_frame::FoldBlocks::new(changed_ranges),
             changing_markers,
+            reveal_item: None,
             target,
             direction,
             anchor,
@@ -1623,6 +1669,21 @@ impl SemanticEditor {
                 return;
             }
         }
+        if let Some(line) = self
+            .hit_rows
+            .iter()
+            .find(|row| {
+                row.fold_disclosure
+                    .is_some_and(|bounds| bounds.contains(&event.position))
+            })
+            .map(|row| row.line.0)
+        {
+            let snapshot = self.snapshot(cx);
+            let path = self.session.read(cx).syntax_path().to_path_buf();
+            if self.toggle_block_at(&path, &snapshot, line, window, cx) {
+                return;
+            }
+        }
         if let Some((line, text_x)) = self
             .hit_rows
             .iter()
@@ -1633,6 +1694,7 @@ impl SemanticEditor {
             .map(|row| (row.line.0, row.text_origin_x))
             && event.position.x < text_x
             && self.has_fold_marker(line)
+            && !self.folds.json_disclosure(line)
         {
             let snapshot = self.snapshot(cx);
             let path = self.session.read(cx).syntax_path().to_path_buf();

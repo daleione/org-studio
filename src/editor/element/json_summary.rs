@@ -1,0 +1,310 @@
+//! Fold annotations use independently measured elements outside source text.
+//! They cannot wrap the editing line or become part of a selection.
+use super::*;
+use crate::components::UiTextExt;
+use crate::editor::folding::{FOLD_MARKER, SummaryKind};
+use gpui::{AnyElement, AvailableSpace, MouseButton, SharedString, canvas, div, prelude::*, rgb};
+
+struct Hint(String);
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = current_theme();
+        div()
+            .id("json-fold-tooltip")
+            .debug_selector(|| "json-fold-tooltip".into())
+            .px(px(9.))
+            .py(px(5.))
+            .max_w(px(420.))
+            .rounded_md()
+            .shadow_md()
+            .bg(rgb(theme.elevated))
+            .text_color(rgb(theme.foreground))
+            .font(crate::typography::ui_font(".SystemUIFont"))
+            .text_size(px(12.))
+            .child_text(self.0.clone())
+    }
+}
+
+struct Piece {
+    element: AnyElement,
+    width: Pixels,
+}
+
+impl Piece {
+    fn measure(element: impl IntoElement, window: &mut Window, cx: &mut App) -> Self {
+        let mut element = element.into_any_element();
+        let width = element
+            .layout_as_root(
+                size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                window,
+                cx,
+            )
+            .width;
+        Self { element, width }
+    }
+}
+
+pub(super) struct SummaryRow {
+    clip: Bounds<Pixels>,
+    elements: Vec<AnyElement>,
+}
+
+impl SummaryRow {
+    pub(super) fn paint(&mut self, window: &mut Window, cx: &mut App) {
+        window.with_content_mask(Some(ContentMask { bounds: self.clip }), |window| {
+            for element in &mut self.elements {
+                element.paint(window, cx);
+            }
+        });
+    }
+}
+
+fn badge_digit(label: SharedString, diameter: Pixels) -> impl IntoElement {
+    let font_size = diameter * 0.70;
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let style = window.text_style();
+            let run = style.to_run(label.len());
+            let system = window.text_system();
+            let line = system.shape_line(label.clone(), font_size, &[run], None);
+            // A digit's visible center can differ from the center of its advance and line box.
+            let ink = line.runs.first().and_then(|run| {
+                system
+                    .typographic_bounds(run.font_id, font_size, label.chars().next()?)
+                    .ok()
+            });
+            let baseline = (diameter + line.ascent - line.descent) / 2.;
+            let center = bounds.center();
+            let origin = ink.map_or(point(center.x - line.width / 2., bounds.top()), |ink| {
+                point(
+                    center.x - ink.center().x,
+                    center.y + ink.center().y - baseline,
+                )
+            });
+            let _ = line.paint(origin, diameter, TextAlign::Left, None, window, cx);
+        },
+    )
+    .size_full()
+}
+
+fn item_badge(
+    host: &gpui::Entity<SemanticEditor>,
+    line: u64,
+    i: usize,
+    entry: &crate::editor::folding::SummaryEntry,
+    height: Pixels,
+    version: (crate::document::DocumentId, crate::document::Revision),
+) -> impl IntoElement + use<> {
+    let fill = rgb(0x18533f);
+    let diameter = height * 0.70;
+    let label: SharedString = entry.label.clone().into();
+    let editor = host.downgrade();
+    let hint_editor = editor.clone();
+    div()
+        .id(("json-fold-item", entry.offset.0 as usize))
+        .debug_selector(move || format!("json-fold-item-{line}-{i}"))
+        .group("json-fold-item")
+        .w(height * 0.79)
+        .h(height)
+        .flex()
+        .items_center()
+        .justify_center()
+        .font(crate::typography::ui_font(".SystemUIFont"))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(gpui::white())
+        .cursor_pointer()
+        .child(
+            div()
+                .size(diameter)
+                .rounded_full()
+                .bg(fill)
+                .group_hover("json-fold-item", move |s| {
+                    s.bg(fill.blend(gpui::white().opacity(0.12).into()))
+                })
+                .child(badge_digit(label, diameter)),
+        )
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            let _ = editor.update(cx, |editor, cx| {
+                let snapshot = editor.snapshot(cx);
+                if (snapshot.document_id(), snapshot.revision()) == version {
+                    editor.select_json_item(line, i, window, cx);
+                }
+            });
+            cx.stop_propagation();
+        })
+        .tooltip(move |_, cx| {
+            let hint = hint_editor
+                .upgrade()
+                .and_then(|editor| {
+                    let editor = editor.read(cx);
+                    editor.folds.json_item_hint(line, i, editor.ui_language)
+                })
+                .unwrap_or_default();
+            cx.new(|_| Hint(hint)).into()
+        })
+}
+
+pub(super) fn prepaint(
+    host: &gpui::Entity<SemanticEditor>,
+    rows: &mut [PaintRow],
+    mut caret: Option<&mut PaintedCaret>,
+    viewport: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<SummaryRow> {
+    let mut elements = Vec::new();
+    let editor = host.read(cx);
+    let snapshot = editor.snapshot(cx);
+    let version = (snapshot.document_id(), snapshot.revision());
+    let language = editor.ui_language;
+    let selection = editor.selection;
+    let theme = current_theme();
+    for row in rows {
+        if !row.json_fold {
+            continue;
+        }
+        let line = row.hit.line.0;
+        let dots = host
+            .read(cx)
+            .fold_animation
+            .as_ref()
+            .and_then(|a| a.transitioning_marker_dots(line));
+        if !row.folded && dots.is_none() {
+            continue;
+        }
+        let summary = host.read(cx).folds.json_summary(line);
+        if summary.is_some() && !row.folded {
+            continue;
+        }
+        let Some(end) = row
+            .hit
+            .position_for_display_index(row.hit.display.text.len())
+        else {
+            continue;
+        };
+        let height = row.hit.line_height;
+        let font_size = (height * 0.59).max(px(9.));
+        let gap = font_size * 0.38;
+        let text_end = row.hit.text_origin_x + end.x;
+        let mut x = text_end + gap;
+        let y = row.hit.origin_y + end.y;
+        let clip = viewport.intersect(&Bounds::from_corners(
+            point(viewport.left(), row.hit.visible_top),
+            point(viewport.right(), row.hit.visible_bottom),
+        ));
+        if y >= clip.bottom() || y + height <= clip.top() {
+            continue;
+        }
+        let right_inset = row.block.as_ref().map_or(0., |block| {
+            BLOCK_RIGHT_INSET
+                + if block.is_first_source_body_line() {
+                    SOURCE_COPY_BUTTON_SPACE
+                } else {
+                    BLOCK_TEXT_RIGHT_PADDING
+                }
+        });
+        let line_end_caret = caret.as_deref_mut().filter(|_| {
+            row.active && selection.is_empty() && selection.head() == row.hit.range.end
+        });
+        let caret_space = line_end_caret.as_ref().map_or(height * 0.53, |c| {
+            (height * 0.53).max(c.bounds().size.width)
+        });
+        let available = viewport.right() - px(right_inset) - x - gap - caret_space;
+        if available <= px(0.) {
+            continue;
+        }
+        let label = |s: String| {
+            div()
+                .h(height)
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .font(crate::typography::ui_font(".SystemUIFont"))
+                .text_size(font_size)
+                .text_color(rgb(theme.foreground_dim))
+                .child_text(s)
+        };
+        let mut pieces = Vec::new();
+        if let Some(summary) = summary {
+            for (i, entry) in summary.entries.iter().enumerate() {
+                if summary.kind == SummaryKind::Items {
+                    pieces.push(Piece::measure(
+                        item_badge(host, line, i, entry, height, version),
+                        window,
+                        cx,
+                    ));
+                } else {
+                    let separator = if i + 1 < summary.total { "," } else { "" };
+                    pieces.push(Piece::measure(
+                        label(format!("{}{separator}", entry.label)),
+                        window,
+                        cx,
+                    ));
+                }
+            }
+            // Reserve the real measured width of the remainder before accepting a prefix.
+            loop {
+                let remaining = summary.total - pieces.len();
+                let tail = (remaining > 0).then(|| {
+                    Piece::measure(
+                        label(format!(
+                            "+{}",
+                            summary.kind.count_label(language, remaining)
+                        )),
+                        window,
+                        cx,
+                    )
+                });
+                let width = pieces
+                    .iter()
+                    .chain(tail.iter())
+                    .map(|p| p.width + gap)
+                    .fold(px(0.), |a, b| a + b)
+                    - gap;
+                if width <= available {
+                    pieces.extend(tail);
+                    break;
+                }
+                if pieces.pop().is_none() {
+                    let compact = Piece::measure(label(format!("+{remaining}")), window, cx);
+                    if compact.width <= available {
+                        pieces.push(compact);
+                    }
+                    break;
+                }
+            }
+        } else {
+            let dots = &FOLD_MARKER[..dots.unwrap_or(FOLD_MARKER.len())];
+            if !dots.is_empty() {
+                let piece = Piece::measure(label(dots.to_owned()), window, cx);
+                if piece.width <= available {
+                    pieces.push(piece);
+                }
+            }
+        }
+        if !pieces.is_empty() {
+            let row_elements =
+                window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                    pieces
+                        .into_iter()
+                        .map(|mut piece| {
+                            piece.element.prepaint_at(point(x, y), window, cx);
+                            x += piece.width + gap;
+                            piece.element
+                        })
+                        .collect()
+                });
+            // The virtual annotation precedes the end-of-line insertion point.
+            row.hit.fold_summary_width = x - text_end;
+            if let Some(caret) = line_end_caret {
+                caret.quad.bounds.origin.x = x;
+            }
+            elements.push(SummaryRow {
+                clip,
+                elements: row_elements,
+            });
+        }
+    }
+    elements
+}

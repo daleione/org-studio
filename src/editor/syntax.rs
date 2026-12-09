@@ -6,8 +6,7 @@ use std::{
 };
 
 use crate::document::{
-    ByteOffset, ByteRange, DocumentId, DocumentSnapshot, LineCursor, LineIndex, Revision,
-    TextSnapshot,
+    ByteOffset, ByteRange, DocumentId, DocumentSnapshot, LineIndex, Revision, TextSnapshot,
 };
 
 use crate::syntax_highlighting::{CodeBlockHighlights, CodeHighlightSpan};
@@ -117,6 +116,30 @@ pub(in crate::editor) struct EditorRowHighlighter<'a> {
     blocks: Arc<BlockHighlightsByOpener>,
 }
 
+impl EditorLineStyle {
+    pub(in crate::editor) fn is_json(&self) -> bool {
+        self.code_language
+            .as_deref()
+            .is_some_and(|lang| lang.eq_ignore_ascii_case("json"))
+    }
+
+    /// JSON summaries are viewport annotations and never contribute to text wrapping.
+    pub(in crate::editor) fn inline_fold_marker(&self, marker_visible_or_animating: bool) -> bool {
+        marker_visible_or_animating && !self.is_json()
+    }
+
+    pub(in crate::editor) fn source_block_header(
+        &self,
+        snapshot: &DocumentSnapshot,
+    ) -> Option<ByteRange> {
+        let block = self.block.as_ref()?;
+        let opener = snapshot
+            .line_of_byte(self.source_range.start)
+            .checked_sub(block.body_line?)?;
+        snapshot.line_range(LineIndex(opener)).ok()
+    }
+}
+
 impl EditorRowHighlighter<'_> {
     fn block_spans(
         &self,
@@ -125,16 +148,7 @@ impl EditorRowHighlighter<'_> {
         start: ByteOffset,
         len: usize,
     ) -> Vec<CodeHighlightSpan> {
-        let header = style
-            .block
-            .as_ref()
-            .and_then(|block| block.body_line)
-            .map(|body_line| {
-                let opener = self.snapshot.line_of_byte(style.source_range.start) - body_line;
-                self.snapshot
-                    .line_range(LineIndex(opener))
-                    .expect("classified source block opener")
-            });
+        let header = style.source_block_header(self.snapshot);
         let highlights = self
             .blocks
             .lock()
@@ -237,28 +251,11 @@ impl EditorSyntaxService {
         };
         let _scan = tracing::info_span!("editor_semantic_scan").entered();
         let mut completed_checkpoints = Vec::new();
-        if start < first_line
-            && let (Ok(start_range), Ok(end_range)) = (
-                snapshot.line_content_range(LineIndex(start)),
-                snapshot.line_content_range(LineIndex(first_line)),
-            )
-            && let Some(mut cursor) = LineCursor::within(
-                snapshot,
-                ByteRange::new(start_range.start.0, end_range.start.0),
-            )
-        {
-            let mut line = start;
-            while let Some(source) = cursor.next_line() {
-                if line > start && line.is_multiple_of(CONTEXT_CHECKPOINT_LINES) {
-                    completed_checkpoints.push((line, context.clone()));
-                }
-                update_code_context(
-                    language,
-                    classification_prefix(source.text.as_ref()),
-                    &mut context,
-                );
-                line += 1;
+        for (line, source) in (start..first_line).zip(snapshot.text_lines(start..first_line)) {
+            if line > start && line.is_multiple_of(CONTEXT_CHECKPOINT_LINES) {
+                completed_checkpoints.push((line, context.clone()));
             }
+            update_code_context(language, classification_prefix(&source.text), &mut context);
         }
         if first_line.is_multiple_of(CONTEXT_CHECKPOINT_LINES) {
             completed_checkpoints.push((first_line, context.clone()));
@@ -688,7 +685,12 @@ pub(super) fn classification_text(snapshot: &DocumentSnapshot, range: ByteRange)
     while end > range.start.0 && !snapshot.is_char_boundary(ByteOffset(end)) {
         end -= 1;
     }
-    snapshot.copy_range(ByteRange::new(range.start.0, end))
+    let prefix = snapshot.copy_range(ByteRange::new(range.start.0, end));
+    if end < range.end.0 && needs_full_boundary_line(&prefix) {
+        snapshot.copy_range(range)
+    } else {
+        prefix
+    }
 }
 
 fn classification_prefix(text: &str) -> &str {
@@ -696,7 +698,18 @@ fn classification_prefix(text: &str) -> &str {
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
-    &text[..end]
+    let prefix = &text[..end];
+    if end < text.len() && needs_full_boundary_line(prefix) {
+        text
+    } else {
+        prefix
+    }
+}
+
+// Closing markers and backtick info strings have validity rules extending to end of line.
+fn needs_full_boundary_line(prefix: &str) -> bool {
+    let trimmed = prefix.trim_start();
+    trimmed.is_empty() || trimmed.starts_with(['#', '~', '`'])
 }
 
 /// Locate the original body bytes with the same delimiter rules used to classify editor rows.
@@ -705,11 +718,8 @@ pub(super) fn source_block_body(
     path: &Path,
     opener: ByteOffset,
 ) -> Option<ByteRange> {
-    source_body_in(
-        snapshot,
-        language(path),
-        ByteRange::new(opener.0, snapshot.len_bytes()),
-    )
+    let line = snapshot.line_index_at(opener).ok()?;
+    source_body_in(snapshot, language(path), line.0..snapshot.len_lines())
 }
 
 /// The copy action only needs the opening and following line to locate an empty block.
@@ -725,25 +735,17 @@ pub(super) fn source_block_has_no_body(
         // The final editable row after a newline can host the body action.
         return false;
     }
-    let start = snapshot
-        .line_range(opener)
-        .expect("painted opening line")
-        .start;
-    source_body_in(
-        snapshot,
-        language(path),
-        ByteRange::new(start.0, next.end.0),
-    )
-    .is_some_and(|body| body.is_empty())
+    source_body_in(snapshot, language(path), opener.0..opener.0 + 2)
+        .is_some_and(|body| body.is_empty())
 }
 
 fn source_body_in(
     snapshot: &DocumentSnapshot,
     language: Language,
-    range: ByteRange,
+    range: Range<u64>,
 ) -> Option<ByteRange> {
-    let mut lines = LineCursor::within(snapshot, range)?;
-    let opening = lines.next_line()?;
+    let mut lines = snapshot.text_lines(range);
+    let opening = lines.next()?;
     let start = opening.range.end.0;
     let mut context = CodeContext::default();
     code_boundary(language, &opening.text, &mut context);
@@ -753,12 +755,14 @@ fn source_body_in(
     ) {
         return None;
     }
-    while let Some(line) = lines.next_line() {
+    let mut end = start;
+    for line in lines {
         if code_boundary(language, &line.text, &mut context) {
             return Some(ByteRange::new(start, line.range.start.0));
         }
+        end = line.range.end.0;
     }
-    Some(ByteRange::new(start, range.end.0))
+    Some(ByteRange::new(start, end))
 }
 
 fn classify_line(language: Language, text: &str, code: &mut CodeContext) -> EditorStyleId {
