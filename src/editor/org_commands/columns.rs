@@ -69,7 +69,19 @@ pub(in crate::editor) fn table_columns(
         })?
     };
     let mut rows = Vec::<ParsedRow>::with_capacity(source_rows.len());
-    let mut complete = true;
+    // A container marker before a Markdown table is document structure, not a cell.
+    let mut complete = if let Some(table) = table {
+        let first = snapshot.line_content_range(LineIndex(start)).ok()?;
+        snapshot
+            .copy_range(ByteRange {
+                start: first.start,
+                end: table.start,
+            })
+            .trim()
+            .is_empty()
+    } else {
+        true
+    };
     let edges = source_rows
         .first()
         .map(|row| source_table::parse_line(row, format))

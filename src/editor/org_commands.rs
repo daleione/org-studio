@@ -9,7 +9,7 @@ mod typing;
 pub(super) use batch::resize_table;
 pub(crate) use batch::{TableAlignmentPlan, plan_table_alignment};
 pub(super) use columns::{TableColumns, TableRowKind, TableStructure, table_columns};
-use columns::{formatting_widths, minimum_table_widths, source_rows_aligned, table_widths};
+use columns::{formatting_widths, source_rows_aligned, table_widths};
 pub(super) use edit::EditableTable;
 pub(super) use formula::recalculate as recalculate_table;
 pub(super) use formula::recalculate_buffer_tables;

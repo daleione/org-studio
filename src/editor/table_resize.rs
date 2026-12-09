@@ -3,7 +3,7 @@
 mod tests;
 
 use super::*;
-use crate::document::{DocumentFormat, table};
+use crate::document::DocumentFormat;
 
 const HIT_SLOP: f32 = 4.;
 const DRAG_THRESHOLD: f32 = 3.;
@@ -103,6 +103,8 @@ impl SemanticEditor {
         delta: &crate::document::RevisionDelta,
         cx: &mut Context<Self>,
     ) {
+        // Drag geometry and its source range belong to the pre-edit snapshot.
+        self.cancel_table_resize(cx);
         self.table_resize.layouts.apply_delta(delta);
         let affected = self.table_geometry_cache.borrow().affected_by(delta);
         if affected {
@@ -147,67 +149,31 @@ impl SemanticEditor {
             .hit_rows
             .iter()
             .find(|row| position.y >= row.visible_top && position.y < row.visible_bottom)?;
-        let snapshot = self.snapshot(cx);
-        let path = self.session.read(cx).syntax_path();
-        let format = DocumentFormat::from_path(path);
-        let text = snapshot.copy_range(snapshot.line_content_range(row.line).ok()?);
-        if !table::is_table_row(&text, format) {
-            return None;
-        }
-        let query = syntax::SparseEditorStyleSnapshot::query_lines(
-            path,
-            &snapshot,
-            &[row.line.0],
-            &self.syntax_service,
-        );
-        if query.snapshot.line(row.line.0)?.id != syntax::EditorStyleId::Table {
-            return None;
-        }
-        let positions = delimiter_positions(row, &snapshot, format);
-        let column = (1..positions.len()).find(|&index| {
-            let (x, width) = positions[index];
-            let distance = (f32::from(position.x - row.text_origin_x - x - width / 2.)).abs();
+        let layout = row
+            .table_layout
+            .as_ref()
+            .filter(|layout| layout.column_layout)?;
+        let column = layout.delimiters().skip(1).position(|pipe| {
+            let distance =
+                f32::from(position.x - row.text_origin_x - pipe.x - pipe.width / 2.).abs();
             // Keep the resize band clear of the menu button in the cell padding.
-            distance <= HIT_SLOP.min(f32::from(width) / 2. + 0.5)
-        })? - 1;
+            distance <= HIT_SLOP.min(f32::from(pipe.width) / 2. + 0.5)
+        })?;
+        let snapshot = self.snapshot(cx);
+        let format = DocumentFormat::from_path(self.session.read(cx).syntax_path());
         let columns = self.table_columns(&snapshot, row.line, format)?;
-        if !columns.aligned && !self.table_resize.layouts.contains(&columns) {
+        if columns.structure != org_commands::TableStructure::Grid || column >= columns.widths.len()
+        {
             return None;
         }
         let anchor = columns.source_range.start.0;
-        let text_system = gpui::WindowTextSystem::new(cx.text_system().clone());
-        let metrics = row.table_layout.as_ref().map_or_else(
-            || {
-                self.table_column_metrics(
-                    &snapshot,
-                    &columns,
-                    crate::typography::table_font(),
-                    px(self.font_size_px()),
-                    &text_system,
-                    self.display_options(self.session.read(cx).syntax_path(), &snapshot),
-                )
-            },
-            |layout| layout.metrics.clone(),
-        );
-        let widths = row.table_layout.as_ref().map_or_else(
-            || {
-                positions
-                    .windows(2)
-                    .map(|pair| f32::from(pair[1].0 - pair[0].0 - pair[0].1))
-                    .collect::<Vec<_>>()
-            },
-            |layout| {
-                layout
-                    .column_widths
-                    .iter()
-                    .copied()
-                    .map(f32::from)
-                    .collect()
-            },
-        );
-        if widths.len() != columns.widths.len() {
-            return None;
-        }
+        let metrics = layout.metrics.clone();
+        let widths: Vec<f32> = layout
+            .column_widths
+            .iter()
+            .copied()
+            .map(f32::from)
+            .collect();
         let min_width = if self.display_map.soft_wrap() {
             let requested = columns.minimum_widths[column]
                 .max(columns.widths[column].min(org_commands::MIN_RESIZED_COLUMN_WIDTH));
@@ -218,10 +184,11 @@ impl SemanticEditor {
         let min_width = min_width.min(widths[column]);
         // Later columns retain their widths and move with this boundary.
         let max_width = if self.display_map.soft_wrap() {
-            let &(x, pipe_width) = positions.last()?;
-            let limit =
-                (widths[column] + self.display_map.wrap_width() - f32::from(x + pipe_width) - 2.)
-                    .max(widths[column]);
+            let last = layout.delimiters().next_back()?;
+            let limit = (widths[column] + self.display_map.wrap_width()
+                - f32::from(last.x + last.width)
+                - 2.)
+                .max(widths[column]);
             let natural = columns.widths[column];
             let mut requested = metrics.source_width(column, px(limit), natural);
             // Source padding uses whole spaces; rounding up would squeeze other columns.
@@ -257,7 +224,7 @@ impl SemanticEditor {
         self.hovered_link = None;
         self.table_resize.hover = Some(hit.target);
         if event.click_count >= 2 {
-            self.commit_table_widths(hit.target.anchor, None, cx);
+            self.commit_table_widths(&hit.columns, None, cx);
         } else {
             self.table_resize.drag = Some(ResizeDrag {
                 start_x: f32::from(event.position.x),
@@ -328,7 +295,7 @@ impl SemanticEditor {
                     *requested = drag.start.metrics.source_width(index, width, natural);
                 }
             }
-            self.commit_table_widths(drag.start.target.anchor, Some(&widths), cx);
+            self.commit_table_widths(&drag.start.columns, Some(&widths), cx);
             self.table_column_layout_changed(cx);
         }
         self.table_resize_move(position, cx);
@@ -366,23 +333,24 @@ impl SemanticEditor {
 
     fn commit_table_widths(
         &mut self,
-        anchor: u64,
+        columns: &org_commands::TableColumns,
         widths: Option<&[usize]>,
         cx: &mut Context<Self>,
     ) {
         let snapshot = self.snapshot(cx);
         let session = self.session.read(cx);
-        let format = DocumentFormat::from_path(session.syntax_path());
-        let Some(plan) = org_commands::resize_table(
-            &snapshot,
-            ByteOffset(anchor),
-            widths,
-            format,
-            session.newline_sequence(),
-        ) else {
+        let anchor = columns.source_range.start;
+        let format = columns.format;
+        let Some(plan) =
+            org_commands::resize_table(&snapshot, columns, widths, session.newline_sequence())
+        else {
             return;
         };
         if plan.edits.is_empty() {
+            // A reopened table can already encode the requested width while showing its natural grid.
+            if widths.is_some() && !columns.aligned {
+                self.table_resize.layouts.record(columns);
+            }
             return;
         }
         let before = self.selection;
@@ -405,11 +373,8 @@ impl SemanticEditor {
         self.selection = after;
         let snapshot = self.snapshot(cx);
         if widths.is_some()
-            && let Some(columns) = org_commands::table_columns(
-                &snapshot,
-                snapshot.line_of_byte(ByteOffset(anchor)),
-                format,
-            )
+            && let Some(columns) =
+                org_commands::table_columns(&snapshot, snapshot.line_of_byte(anchor), format)
             && !columns.aligned
         {
             self.table_resize.layouts.record(&columns);
@@ -449,30 +414,4 @@ impl SemanticEditor {
             });
         });
     }
-}
-
-fn delimiter_positions(
-    row: &HitRow,
-    snapshot: &DocumentSnapshot,
-    format: DocumentFormat,
-) -> Vec<(Pixels, Pixels)> {
-    if let Some(layout) = &row.table_layout {
-        return layout
-            .delimiters()
-            .map(|fragment| (fragment.x, fragment.width))
-            .collect();
-    }
-    let Ok(range) = snapshot.line_content_range(row.line) else {
-        return Vec::new();
-    };
-    let text = snapshot.copy_range(range);
-    table::delimiter_offsets(&text, format)
-        .into_iter()
-        .filter_map(|offset| {
-            let (start, end) = row.positions_for_display_range(
-                row.display.source_to_display(offset)..row.display.source_to_display(offset + 1),
-            )?;
-            (start.y == px(0.) && end.y == start.y).then_some((start.x, end.x - start.x))
-        })
-        .collect()
 }

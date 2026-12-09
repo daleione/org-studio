@@ -59,33 +59,32 @@ impl TableAlignmentPlan {
 /// `None` restores the compact widths used by double-clicking a boundary.
 pub(in crate::editor) fn resize_table(
     snapshot: &DocumentSnapshot,
-    anchor: ByteOffset,
+    table: &TableColumns,
     requested: Option<&[usize]>,
-    format: DocumentFormat,
     newline: &str,
 ) -> Option<TableAlignmentPlan> {
-    let start = snapshot.line_index_at(anchor).ok()?.0;
+    let format = table.format;
+    let start = snapshot.line_index_at(table.source_range.start).ok()?.0;
+    let end = snapshot.line_index_at(table.source_range.end).ok()?.0;
     let mut source = Vec::new();
     let mut ranges = Vec::new();
-    for line in start..snapshot.len_lines() {
-        let Some(text) = table_line(snapshot, line, format) else {
-            break;
-        };
-        ranges.push(snapshot.line_content_range(LineIndex(line)).ok()?);
-        source.push(text);
+    for line in start..=end {
+        let range = snapshot.line_content_range(LineIndex(line)).ok()?;
+        source.push(snapshot.copy_range(range));
+        ranges.push(range);
     }
     let rows = source
         .iter()
         .map(|text| parse_source_row(text, format))
         .collect::<Vec<_>>();
-    let columns = rows.iter().map(|row| row.cells.len()).max()?;
-    let natural = table_widths(&rows, columns, format);
+    let natural = &table.widths;
+    let columns = natural.len();
     let widths = if let Some(widths) = requested {
         if widths.len() != columns {
             return None;
         }
-        let mut minimum = minimum_table_widths(&rows, columns, format);
-        for (minimum, natural) in minimum.iter_mut().zip(&natural) {
+        let mut minimum = table.minimum_widths.clone();
+        for (minimum, natural) in minimum.iter_mut().zip(natural) {
             *minimum = (*minimum).max((*natural).min(MIN_RESIZED_COLUMN_WIDTH));
         }
         widths
@@ -101,7 +100,7 @@ pub(in crate::editor) fn resize_table(
     let add_separator = !rows.iter().any(|row| row.separator)
         && widths
             .iter()
-            .zip(&natural)
+            .zip(natural)
             .any(|(width, natural)| width < natural);
     let mut plan = TableAlignmentPlan {
         edits: vec![],
@@ -375,9 +374,8 @@ mod tests {
             let mut buffer = DocumentBuffer::from_utf8(source.as_bytes().to_vec()).unwrap();
             let plan = resize_table(
                 &snapshot,
-                ByteOffset(0),
+                &table_columns(&snapshot, 0, DocumentFormat::from_path(Path::new(path))).unwrap(),
                 Some(&[6, 3]),
-                DocumentFormat::from_path(Path::new(path)),
                 "\n",
             )
             .unwrap();
@@ -415,8 +413,13 @@ mod tests {
                 ByteOffset(source.len() as u64),
                 ByteOffset(source.find('文').unwrap() as u64),
             );
-            let plan =
-                resize_table(&snapshot, ByteOffset(9), Some(&[3, 30]), format, "\r\n").unwrap();
+            let plan = resize_table(
+                &snapshot,
+                &table_columns(&snapshot, 2, format).unwrap(),
+                Some(&[3, 30]),
+                "\r\n",
+            )
+            .unwrap();
             let mapped = plan.map_selection(selection);
             buffer
                 .commit(EditTransaction::new(snapshot.revision(), plan.edits))
@@ -462,9 +465,8 @@ mod tests {
         );
         let plan = resize_table(
             &snapshot,
-            ByteOffset(0),
+            &table_columns(&snapshot, 0, DocumentFormat::Org).unwrap(),
             Some(&[3, 12]),
-            DocumentFormat::Org,
             "\r\n",
         )
         .unwrap();

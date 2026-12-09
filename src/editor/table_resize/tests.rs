@@ -1,4 +1,5 @@
 use super::*;
+use crate::document::table;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
 fn sample(
@@ -39,10 +40,19 @@ fn boundary(
             .iter()
             .find(|row| row.line.0 == line)
             .unwrap();
-        let snapshot = editor.snapshot(cx);
-        let format = DocumentFormat::from_path(editor.session.read(cx).syntax_path());
-        let (x, width) = delimiter_positions(row, &snapshot, format)[column + 1];
-        gpui::point(row.text_origin_x + x + width / 2., row.origin_y + px(5.))
+        let x = if let Some(layout) = &row.table_layout {
+            layout
+                .rule_centers(row.text_origin_x)
+                .nth(column + 1)
+                .unwrap()
+        } else {
+            // Literal source rows have glyphs instead of painted grid lines.
+            let format = DocumentFormat::from_path(editor.session.read(cx).syntax_path());
+            let pipe = table::delimiter_offsets(&row.display.text, format)[column + 1];
+            let (start, end) = row.positions_for_display_range(pipe..pipe + 1).unwrap();
+            row.text_origin_x + (start.x + end.x) / 2.
+        };
+        gpui::point(x, row.origin_y + px(5.))
     })
 }
 
@@ -474,7 +484,49 @@ fn source_edits_above_table_keep_widths_until_explicit_alignment(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn unformatted_tables_and_pipes_in_code_cannot_resize(cx: &mut TestAppContext) {
+fn ruled_tables_resize_before_source_alignment(cx: &mut TestAppContext) {
+    cx.update(init);
+    for (path, source) in [
+        (
+            "example.org",
+            "| Month | Amount |\n|---+---|\n| September | 12 |\n",
+        ),
+        (
+            "example.md",
+            "| Month | Amount |\n|---|---|\n| September | 12 |\n",
+        ),
+        ("example.md", "Month | Amount\n--- | ---:\nSeptember | 12\n"),
+    ] {
+        let session = cx
+            .new(|_| DocumentSession::from_utf8(path.into(), source.as_bytes().to_vec()).unwrap());
+        let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+        view.run_until_parked();
+        let before = sample(&editor, view, 2).0;
+        let start = boundary(&editor, view, 2, 0);
+        view.simulate_mouse_move(start, None, Modifiers::default());
+        view.read(|cx| assert!(editor.read(cx).table_resize_is_hovered(), "{source}"));
+        start_drag(view, start, 40.);
+        assert_eq!(text(&editor, view), source);
+        let preview = sample(&editor, view, 2).0;
+        assert!((preview[0] - before[0] - 40.).abs() < 1., "{source}");
+        view.simulate_mouse_up(
+            gpui::point(start.x + px(40.), start.y),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        view.run_until_parked();
+        let after = sample(&editor, view, 2).0;
+        assert!((after[0] - preview[0]).abs() < 6.);
+        assert!((after[1] - before[1]).abs() < 6.);
+        assert_ne!(text(&editor, view), source);
+        view.simulate_keystrokes("cmd-z");
+        view.run_until_parked();
+        assert_eq!(text(&editor, view), source);
+    }
+}
+
+#[gpui::test]
+fn literal_unaligned_rows_and_pipes_in_code_cannot_resize(cx: &mut TestAppContext) {
     cx.update(init);
     for (path, source, line) in [
         (
@@ -493,6 +545,9 @@ fn unformatted_tables_and_pipes_in_code_cannot_resize(cx: &mut TestAppContext) {
         let session = cx
             .new(|_| DocumentSession::from_utf8(path.into(), source.as_bytes().to_vec()).unwrap());
         let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+        editor.update(view, |e, cx| {
+            e.set_table_style(crate::settings::EditorTableStyle::Source, cx)
+        });
         view.run_until_parked();
         let start = boundary(&editor, view, line, 0);
         view.simulate_mouse_move(start, None, Modifiers::default());
