@@ -148,18 +148,13 @@ fn item_badge(
 fn closing_punctuation(
     row: &PaintRow,
     suffix: InlineClose,
-    matched: bool,
+    pulse: Option<f32>,
 ) -> Option<impl IntoElement + use<>> {
     let hit = &row.hit;
     let height = hit.line_height;
     let line = hit.line.0;
-    let offset = suffix.pair[0].start.0.checked_sub(hit.range.start.0)?;
-    let opener_index = hit.display.source_to_display(offset as usize);
-    let mut end = 0;
-    let opener = row.preview_runs.iter().find(|run| {
-        end += run.len;
-        end > opener_index
-    })?;
+    let opener = row.run_at_byte(suffix.pair[0].start)?;
+    let color = opener.color;
     let theme = current_theme();
     Some(
         div()
@@ -178,13 +173,15 @@ fn closing_punctuation(
                     .flex()
                     .items_center()
                     .child(suffix.delimiter)
-                    .when(matched, |s| {
+                    .when_some(pulse, |s, pulse| {
                         s.child(
                             canvas(
                                 |_, _, _| (),
-                                |bounds, _, window, _| {
-                                    if let Some(outline) = super::brackets::match_outline(bounds) {
-                                        crate::document_preview::quad(window, outline);
+                                move |bounds, _, window, _| {
+                                    for mark in
+                                        super::brackets::endpoint_marks(bounds, color, pulse)
+                                    {
+                                        crate::document_preview::quad(window, mark);
                                     }
                                 },
                             )
@@ -204,7 +201,7 @@ pub(super) fn prepaint(
     host: &gpui::Entity<SemanticEditor>,
     rows: &mut [PaintRow],
     mut caret: Option<&mut PaintedCaret>,
-    pair: Option<[ByteRange; 2]>,
+    matched: Option<super::brackets::MatchFrame>,
     viewport: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
@@ -295,15 +292,15 @@ pub(super) fn prepaint(
         if let Some(summary) = summary {
             let close = summary.inline_close.and_then(|suffix| {
                 let token = suffix.pair[1];
-                let matched = pair == Some(suffix.pair);
+                let pulse = matched.and_then(|m| m.closing_pulse(suffix.pair));
                 // Overscan rows and glyphs outside the fold clip are not visible.
                 let still_visible = animating
                     && remaining
                         .binary_search_by_key(&snapshot.line_of_byte(token.start), |r| r.hit.line.0)
                         .ok()
-                        .and_then(|i| super::brackets::glyph_bounds(&remaining[i].hit, token))
-                        .is_some_and(|cell| cell.intersects(&viewport));
-                let glyph = closing_punctuation(row, suffix, matched)?;
+                        .and_then(|i| super::brackets::glyph_cell(&remaining[i].hit, token))
+                        .is_some_and(|cell| cell.visible.intersects(&viewport));
+                let glyph = closing_punctuation(row, suffix, pulse)?;
                 Some(Piece::measure(
                     div().when(still_visible, |s| s.invisible()).child(glyph),
                     window,

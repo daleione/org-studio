@@ -21,7 +21,7 @@
 //! - `state`: the frame's data types.
 
 mod blocks;
-mod brackets;
+pub(super) mod brackets;
 mod buttons;
 mod cookie;
 mod inline_images;
@@ -153,6 +153,7 @@ pub struct PrepaintState {
     tag_pills: Vec<PaintQuad>,
     swatches: Vec<PaintQuad>,
     hover_quads: Vec<PaintQuad>,
+    bracket_quads: Vec<PaintQuad>,
     link_hits: Vec<super::LinkHit>,
     source_run_buttons: Vec<SourceRunButtonPaint>,
     source_copy_buttons: Vec<super::source_copy::CopyButtonPaint>,

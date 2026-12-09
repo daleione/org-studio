@@ -14,6 +14,18 @@ const PIXEL_SCALE: f32 = 64.0;
 
 pub(crate) use crate::document::TextProjection as DisplayLineText;
 
+fn tab_width(column: usize) -> usize {
+    DEFAULT_TAB_SIZE - column % DEFAULT_TAB_SIZE
+}
+
+pub(super) fn indentation_columns(bytes: impl Iterator<Item = u8>) -> usize {
+    bytes
+        .take_while(|b| matches!(b, b' ' | b'\t'))
+        .fold(0, |column, b| {
+            column + if b == b'\t' { tab_width(column) } else { 1 }
+        })
+}
+
 pub(super) fn expand_tabs(source: String) -> DisplayLineText {
     if !source.contains('\t') {
         return DisplayLineText::new(source);
@@ -22,7 +34,7 @@ pub(super) fn expand_tabs(source: String) -> DisplayLineText {
     let mut edits = Vec::new();
     for (offset, ch) in source.char_indices() {
         if ch == '\t' {
-            let width = DEFAULT_TAB_SIZE - column % DEFAULT_TAB_SIZE;
+            let width = tab_width(column);
             edits.push((offset..offset + 1, " ".repeat(width)));
             column += width;
         } else {

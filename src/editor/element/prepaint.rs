@@ -125,7 +125,7 @@ pub(super) fn build_frame(
         mut rows,
         tag_pill_quads,
         swatch_quads,
-        mut hover_quads,
+        hover_quads,
         selection_quads,
         link_hits,
         mut caret,
@@ -183,15 +183,27 @@ pub(super) fn build_frame(
         )
     };
 
-    let pair = if editor_focused && selection.is_empty() && marked.is_none() && !generated {
-        super::brackets::active_pair(editor, &snapshot)
-    } else {
-        None
-    };
-    if let Some(pair) = pair {
-        super::brackets::matching_outlines(pair, &rows, &mut hover_quads);
-    }
-
+    // Shaping prepares embedded syntax trees, including on their first visible frame.
+    let matched = host.update(cx, |editor, cx| {
+        let pair = (editor_focused && selection.is_empty() && marked.is_none() && !generated)
+            .then(|| super::brackets::active_pair(editor, &snapshot))
+            .flatten();
+        let matched = editor.bracket_motion.sample(
+            pair,
+            &snapshot,
+            &editor.folds,
+            cx.reduce_motion(),
+            std::time::Instant::now(),
+        );
+        if matched.is_some_and(|m| m.progress < 1.) {
+            let id = host.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(id));
+        }
+        matched
+    });
+    let editor = host.read(cx);
+    let bracket_quads =
+        matched.map_or_else(Vec::new, |m| m.decorations(&rows, editor, bounds, window));
     let (_, visible_top, visible_bottom) =
         editor.minimap_source_viewport(f32::from(bounds.size.height));
     let minimap_geometry = editor.minimap_viewport_geometry_for_source_range(
@@ -263,7 +275,7 @@ pub(super) fn build_frame(
             host,
             &mut rows,
             caret.as_mut(),
-            pair,
+            matched,
             Bounds::from_corners(
                 point(bounds.left() + px(gutter_width), bounds.top()),
                 point(bounds.right() - px(minimap_visual_width), bounds.bottom()),
@@ -276,6 +288,7 @@ pub(super) fn build_frame(
     };
     PrepaintState {
         json_summaries,
+        bracket_quads,
         #[cfg(feature = "benchmarks")]
         started_at,
         rows,

@@ -345,6 +345,9 @@ pub(super) fn paint_frame(
                 if editor_focused && let Some(caret) = state.caret.as_ref() {
                     caret.paint(window, cx);
                 }
+                for mark in state.bracket_quads.drain(..) {
+                    crate::document_preview::quad(window, mark);
+                }
             },
         );
     });

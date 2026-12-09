@@ -584,14 +584,14 @@ fn folded_array_summary_fits_one_line_when_the_window_narrows(cx: &mut gpui::Tes
     view.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
-        let accent = gpui::rgb(crate::theme::current_theme().accent).into();
-        let center = close.center().scale(window.scale_factor());
-        assert!(
-            window
-                .painted_quads()
-                .iter()
-                .any(|q| q.border_color == accent && q.bounds.contains(&center))
-        );
+        let center = gpui::point(
+            close.center().x,
+            close.bottom() - close.size.height * 0.13 + px(0.75),
+        )
+        .scale(window.scale_factor());
+        assert!(window.painted_quads().iter().any(|q| q.bounds.size.height
+            == px(1.5).scale(window.scale_factor())
+            && q.bounds.contains(&center)));
     });
     editor.read_with(view, |e, _| {
         let row = &e.hit_rows[0];
@@ -651,19 +651,14 @@ fn folded_closer_is_painted_when_its_source_glyph_is_in_overscan(cx: &mut gpui::
         let editor = editor.read(cx);
         let closer = editor.hit_rows.iter().find(|r| r.line.0 == 4).unwrap();
         assert!(closer.origin_y >= editor.viewport.unwrap().bottom());
-        // The opener has the block caret; its partner must also be outlined on the header.
+        // The opener has the block caret; its partner must also carry the matching underline on the header.
         let row = &editor.hit_rows[0];
         let x = row.text_origin_x + row.layout.width();
-        let accent = gpui::rgb(crate::theme::current_theme().accent).into();
-        assert!(
-            window
-                .painted_quads()
-                .iter()
-                .any(|q| q.border_color == accent
-                    && q.bounds.left() > x.scale(window.scale_factor())
-                    && q.bounds.center().y
-                        < (row.origin_y + row.line_height).scale(window.scale_factor()))
-        );
+        assert!(window.painted_quads().iter().any(|q| q.bounds.size.height
+            == px(1.5).scale(window.scale_factor())
+            && q.bounds.left() > x.scale(window.scale_factor())
+            && q.bounds.center().y
+                < (row.origin_y + row.line_height).scale(window.scale_factor())));
     });
 }
 

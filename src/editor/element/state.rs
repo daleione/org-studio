@@ -114,6 +114,21 @@ pub(super) struct PaintRow {
 }
 
 impl PaintRow {
+    pub(super) fn run_at_byte(&self, byte: ByteOffset) -> Option<&gpui::TextRun> {
+        if byte < self.hit.range.start || byte >= self.hit.range.end {
+            return None;
+        }
+        let index = self
+            .hit
+            .display
+            .source_to_display((byte.0 - self.hit.range.start.0) as usize);
+        let mut end = 0;
+        self.preview_runs.iter().find(|run| {
+            end += run.len;
+            index < end
+        })
+    }
+
     pub(super) fn gutter_number_span(&self) -> (Pixels, Pixels) {
         let center = self.hit.origin_y + self.hit.line_height / 2.0;
         let half_height = (self.gutter_layout.ascent + self.gutter_layout.descent) / 2.0;
