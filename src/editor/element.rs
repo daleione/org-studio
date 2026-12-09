@@ -71,7 +71,6 @@ use quads::{
     push_link_hover_quad, push_search_quads, push_selection_quads, push_swatch_quads,
     push_tag_pill_quads,
 };
-use rows::animated_paint_lines;
 use state::{
     InlineImagePaint, InlineImageResizeHandlePaint, PaintRow, PaintedCaret, SourceRunButtonPaint,
 };

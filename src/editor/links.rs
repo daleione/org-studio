@@ -45,10 +45,9 @@ impl SemanticEditor {
         if self.viewport.is_none_or(|v| !v.contains(&position)) {
             return None;
         }
-        let row = self
-            .hit_rows
-            .iter()
-            .find(|row| position.y >= row.origin_y && position.y < row.visible_bottom)?;
+        let row = self.hit_rows.iter().find(|row| {
+            position.y >= row.origin_y.max(row.visible_top) && position.y < row.visible_bottom
+        })?;
         if row.inline_image_preview
             || position.x < row.text_origin_x
             || position.x > row.text_origin_x + row.visual_width()

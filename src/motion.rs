@@ -90,6 +90,22 @@ pub(crate) struct TweenSample {
     pub(crate) active: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FoldDirection {
+    Collapse,
+    Expand,
+}
+
+impl FoldDirection {
+    pub(crate) fn visible_fraction(self, progress: f32) -> f32 {
+        let eased = FOLD_MOTION.ease(progress);
+        match self {
+            Self::Collapse => 1. - eased,
+            Self::Expand => eased,
+        }
+    }
+}
+
 pub(crate) const FOLD_MOTION: MotionSpec =
     MotionSpec::new(Duration::from_millis(160), Easing::EaseOutCubic);
 pub(crate) const MINIMAP_MOTION: MotionSpec =

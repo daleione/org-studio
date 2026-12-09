@@ -53,8 +53,13 @@ pub(super) fn build_frame(
     );
     let generated = host.read(cx).generated_highlights.is_some();
     crate::editor::plot::prepare(host, &snapshot, wrap_width, bounds, cx);
-    crate::editor::formulas::prepare(host, &snapshot, bounds, cx);
-    let inline_images = resolve_inline_images(host, &snapshot, bounds, wrap_width, window, cx);
+    let editor = host.read(cx);
+    let visible = editor
+        .fold_frame()
+        .visible_lines(editor.scroll_y, f32::from(bounds.size.height));
+    crate::editor::formulas::prepare(host, &snapshot, &visible, cx);
+    let inline_images =
+        resolve_inline_images(host, &snapshot, &visible, bounds, wrap_width, window, cx);
     let editor = host.read(cx);
     let editor_focused = editor.focus_handle.is_focused(window);
     let editor_path = editor.session.read(cx).syntax_path().to_path_buf();
@@ -62,16 +67,11 @@ pub(super) fn build_frame(
     let selection = editor.selection;
     let marked = editor.marked.as_ref().map(|range| range.bytes);
     let scroll_y = editor.scroll_y;
-    let visible_lines =
-        editor.animated_visible_line_range(&snapshot, scroll_y, f32::from(bounds.size.height));
-    let first_line_y = editor.animated_line_start_y(visible_lines.start);
-    let fold_animation_active = editor.fold_animation.is_some();
-    let (fold_ranges, fold_scale) = editor
-        .fold_animation
-        .as_ref()
-        .map(|animation| (animation.changed_ranges.clone(), animation.scale()))
-        .unwrap_or_else(|| (Arc::from([]), 1.0));
-    let paint_lines = animated_paint_lines(&editor.display_map, visible_lines, &fold_ranges);
+    let fold_frame = editor.fold_frame();
+    let paint_lines = fold_frame.visible_lines(scroll_y, f32::from(bounds.size.height));
+    let first_line_y = paint_lines
+        .first()
+        .map_or(0., |&line| fold_frame.line_start_y(line));
     let document_format = crate::document::DocumentFormat::from_path(&editor_path);
     let style_query = syntax::SparseEditorStyleSnapshot::query_lines(
         &editor_path,
@@ -150,9 +150,7 @@ pub(super) fn build_frame(
             selection,
             marked,
             scroll_y,
-            fold_animation_active,
-            fold_ranges,
-            fold_scale,
+            fold_frame,
             text_origin_x,
             wrap_width,
             inline_images: &inline_images,

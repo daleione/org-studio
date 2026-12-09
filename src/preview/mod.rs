@@ -54,11 +54,11 @@ mod style;
 mod table;
 #[cfg(test)]
 mod tests;
+use crate::motion::FoldDirection;
 pub(crate) use diagram::DiagramLanguage;
 use diagram::build_markdown_diagrams;
 use fold_transition::{
-    FoldDirection, FoldMeasurement, FoldSegment, FoldTransition, FoldTransitionInput,
-    FoldTransitionPlan,
+    FoldMeasurement, FoldSegment, FoldTransition, FoldTransitionInput, FoldTransitionPlan,
 };
 use folding::{
     GlobalVisibility, LocalCycleProjection, LocalVisibility, changed_range,

@@ -599,10 +599,10 @@ impl SemanticEditor {
         let newly_visible =
             super::folding::subtract_ranges(&previous.hidden_ranges, &target.hidden_ranges);
         let target = Arc::new(target);
-        let (changed_ranges, collapsing) = match (newly_hidden.is_empty(), newly_visible.is_empty())
+        let (changed_ranges, direction) = match (newly_hidden.is_empty(), newly_visible.is_empty())
         {
-            (false, true) => (newly_hidden, true),
-            (true, false) => (newly_visible, false),
+            (false, true) => (newly_hidden, FoldDirection::Collapse),
+            (true, false) => (newly_visible, FoldDirection::Expand),
             _ => {
                 self.apply_fold_projection(target, anchor);
                 cx.notify();
@@ -610,7 +610,12 @@ impl SemanticEditor {
             }
         };
 
-        if collapsing {
+        let changing_markers = previous
+            .marker_lines
+            .symmetric_difference(&target.marker_lines)
+            .copied()
+            .collect();
+        if direction == FoldDirection::Collapse {
             self.minimap.cancel_layout_preparation();
             self.minimap.invalidate_raster();
         } else {
@@ -620,9 +625,10 @@ impl SemanticEditor {
         let revision = self.fold_animation_revision;
         self.fold_animation = Some(EditorFoldAnimation {
             revision,
-            changed_ranges: changed_ranges.into(),
+            blocks: super::fold_frame::FoldBlocks::new(changed_ranges),
+            changing_markers,
             target,
-            collapsing,
+            direction,
             anchor,
             started_at: None,
             progress: 0.0,
@@ -3025,7 +3031,7 @@ mod horizontal_scroll_tests {
                     .as_ref()
                     .expect("large global folds retain the animated transition");
                 assert!(animation.changed_line_count() > 256);
-                assert!(animation.collapsing);
+                assert_eq!(animation.direction, FoldDirection::Collapse);
             })
             .unwrap();
     }

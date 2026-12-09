@@ -112,9 +112,9 @@ pub(super) fn local_marked(
     )
 }
 
-pub(super) fn folded_display_text(mut text: String, folded: bool) -> String {
-    if folded {
-        text.push_str("...");
+pub(super) fn folded_display_text(mut text: String, reserve_marker: bool) -> String {
+    if reserve_marker {
+        text.push_str(crate::editor::folding::FOLD_MARKER);
     }
     text
 }
@@ -158,7 +158,11 @@ impl PaintedCaret {
                 .runs
                 .iter()
                 .map(|run| TextRun {
-                    color: gpui::rgb(theme.caret_foreground).into(),
+                    color: if index >= row.display.text.len() && run.color.a == 0. {
+                        run.color
+                    } else {
+                        gpui::rgb(theme.caret_foreground).into()
+                    },
                     background_color: None,
                     underline: None,
                     strikethrough: None,
@@ -189,5 +193,88 @@ impl PaintedCaret {
             theme,
             text,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        document::{DocumentSession, LineIndex},
+        editor::SemanticEditor,
+    };
+    use gpui::AppContext;
+
+    #[gpui::test]
+    fn heading_marker_steps_in_both_directions_without_rewrapping(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::editor::init);
+        for (name, mark) in [("steps.org", "*"), ("steps.md", "#")] {
+            let source = format!(
+                "{mark} {}\nDetails\n{mark} Other\nBody",
+                "A long heading ".repeat(8).trim_end()
+            );
+            let session =
+                cx.new(|_| DocumentSession::from_utf8(name.into(), source.into_bytes()).unwrap());
+            let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+            view.simulate_resize(gpui::size(px(420.), px(700.)));
+            view.run_until_parked();
+
+            for expanding in [false, true] {
+                view.simulate_keystrokes("tab");
+                let mut wraps = None;
+                for (step, progress) in [0., 0.33, 0.67, 1.].into_iter().enumerate() {
+                    editor.update(view, |editor, _| {
+                        editor.fold_animation.as_mut().unwrap().progress = progress;
+                    });
+                    view.update(|window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        let editor = editor.read(cx);
+                        let row = &editor.hit_rows[0];
+                        assert_eq!(row.line, LineIndex(0));
+                        let (shaped, _) = editor
+                            .shape_cache
+                            .iter()
+                            .find(|(_, layout)| Arc::ptr_eq(layout, &row.layout))
+                            .unwrap();
+                        assert!(row.layout.text.ends_with("..."));
+                        let text_bytes = row.display.text.len();
+                        let dot_count = if expanding { 3 - step } else { step };
+                        let mut offset = 0;
+                        let ink = crate::theme::current_theme();
+                        let expected_color =
+                            syntax::EditorStyleId::Heading(1).base_color(ink).unwrap();
+                        for run in shaped.runs.iter() {
+                            for byte in offset.max(text_bytes)..offset + run.len {
+                                let expected = if byte - text_bytes < dot_count {
+                                    gpui::rgb(expected_color).into()
+                                } else {
+                                    gpui::transparent_black()
+                                };
+                                assert_eq!(
+                                    run.color, expected,
+                                    "{name} expanding={expanding} step={step}"
+                                );
+                            }
+                            offset += run.len;
+                        }
+                        assert_eq!(offset, text_bytes + 3);
+                        let positions = (0..=3)
+                            .map(|dot| row.position_for_display_index(text_bytes + dot).unwrap())
+                            .collect::<Vec<_>>();
+                        assert!(!row.layout.wrap_boundaries().is_empty());
+                        assert_eq!(wraps.get_or_insert_with(|| positions.clone()), &positions);
+                    });
+                }
+                editor.update(view, |editor, cx| {
+                    editor.finish_fold_animation();
+                    cx.notify();
+                });
+                view.run_until_parked();
+                editor.read_with(view, |editor, _| {
+                    assert_eq!(editor.hit_rows[0].layout.text.ends_with("..."), !expanding);
+                });
+            }
+        }
     }
 }

@@ -207,3 +207,75 @@ fn search_reveal_rejects_pending_folded_layout_and_cancel_restores_outline(
         });
     }
 }
+
+#[gpui::test]
+fn folding_slides_wrapped_rows_and_gutter_as_one_block(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::editor::init);
+    for (name, mark) in [("sections.org", "*"), ("sections.md", "#")] {
+        let paragraph = "A paragraph with enough words to wrap. ".repeat(4);
+        let source =
+            format!("{mark} First\n{paragraph}\nSecond line\nThird line\n{mark} Next\nTail");
+        let session =
+            cx.new(|_| DocumentSession::from_utf8(name.into(), source.into_bytes()).unwrap());
+        let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+        view.simulate_resize(gpui::size(px(460.), px(600.)));
+        view.run_until_parked();
+        for _ in 0..2 {
+            view.simulate_keystrokes("tab");
+            // Sample a partially exposed wrapped paragraph in both directions.
+            view.update(|window, cx| {
+                editor.update(cx, |editor, _| {
+                    let animation = editor.fold_animation.as_mut().unwrap();
+                    animation.progress = match animation.direction {
+                        crate::motion::FoldDirection::Collapse => 0.1,
+                        crate::motion::FoldDirection::Expand => 0.4,
+                    };
+                });
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let editor = editor.read(cx);
+                let row = |n| {
+                    editor
+                        .hit_rows
+                        .iter()
+                        .find(|row| row.line == LineIndex(n))
+                        .unwrap()
+                };
+                let shell_top = row(0).visible_bottom;
+                let shell_bottom = row(4).visible_top;
+                // Source row heights are stored to 1/64 px in the layout map.
+                let aligned = |a: gpui::Pixels, b: gpui::Pixels| {
+                    assert!((f32::from(a - b)).abs() < 0.02, "{name}: {a:?} vs {b:?}");
+                };
+                assert!(row(1).origin_y < shell_top);
+                aligned(row(1).visible_top, shell_top);
+                assert!(row(1).layout.wrap_boundaries().len() >= 2);
+                aligned(row(1).visible_bottom, row(2).visible_top);
+                aligned(row(2).visible_bottom, row(3).visible_top);
+                aligned(row(3).visible_bottom, shell_bottom);
+                let natural_distance =
+                    editor.display_map.line_start_y(3) - editor.display_map.line_start_y(1);
+                assert!(
+                    (f32::from(row(3).origin_y - row(1).origin_y) - natural_distance).abs() < 0.01
+                );
+                aligned(
+                    row(2).visible_bottom - row(2).visible_top,
+                    row(2).line_height,
+                );
+                assert_eq!(
+                    editor.animated_line_at_y(
+                        f32::from(shell_top - editor.viewport.unwrap().top())
+                            + editor.scroll_y
+                            + 0.5
+                    ),
+                    1
+                );
+            });
+            editor.update(view, |editor, cx| {
+                editor.finish_fold_animation();
+                cx.notify();
+            });
+            view.run_until_parked();
+        }
+    }
+}

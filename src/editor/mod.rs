@@ -1,5 +1,8 @@
+use crate::motion::FoldDirection;
+
 mod commands;
 mod element;
+mod fold_frame;
 mod folding;
 mod formulas;
 mod highlight;
@@ -541,23 +544,38 @@ struct FoldScrollAnchor {
 
 struct EditorFoldAnimation {
     revision: u64,
-    changed_ranges: Arc<[Range<u64>]>,
+    blocks: fold_frame::FoldBlocks,
+    changing_markers: HashSet<u64>,
     target: Arc<folding::EditorFoldProjection>,
-    collapsing: bool,
+    direction: FoldDirection,
     anchor: FoldScrollAnchor,
     started_at: Option<Instant>,
     progress: f32,
 }
 
 impl EditorFoldAnimation {
-    fn scale(&self) -> f32 {
-        let eased = crate::motion::FOLD_MOTION.ease(self.progress);
-        if self.collapsing { 1.0 - eased } else { eased }
+    fn visible_fraction(&self) -> f32 {
+        self.direction.visible_fraction(self.progress)
+    }
+
+    /// Only the markers that differ between the two outlines participate.
+    /// A dot changes visibility at a discrete step of the linear animation clock.
+    fn transitioning_marker_dots(&self, line: u64) -> Option<usize> {
+        self.changing_markers.contains(&line).then(|| {
+            let count = folding::FOLD_MARKER.len();
+            let steps = (self.progress * count as f32).round() as usize;
+            if self.target.marker_lines.contains(&line) {
+                steps
+            } else {
+                count - steps
+            }
+        })
     }
 
     #[cfg(test)]
     fn changed_line_count(&self) -> u64 {
-        self.changed_ranges
+        self.blocks
+            .lines
             .iter()
             .map(|range| range.end - range.start)
             .sum()
@@ -833,38 +851,25 @@ impl SemanticEditor {
         }
     }
 
+    fn fold_frame(&self) -> fold_frame::FoldFrame<'_> {
+        match &self.fold_animation {
+            Some(animation) => animation
+                .blocks
+                .frame(&self.display_map, animation.visible_fraction()),
+            None => fold_frame::FoldFrame::unfolded(&self.display_map),
+        }
+    }
+
     pub(super) fn animated_line_start_y(&self, line: u64) -> f32 {
-        let base = self.display_map.line_start_y(line);
-        let Some(animation) = self.fold_animation.as_ref() else {
-            return base;
-        };
-        let compression = animation
-            .changed_ranges
-            .iter()
-            .filter_map(|range| {
-                let end = range.end.min(line);
-                (range.start < end).then(|| {
-                    self.display_map.line_start_y(end) - self.display_map.line_start_y(range.start)
-                })
-            })
-            .sum::<f32>()
-            * (1.0 - animation.scale());
-        base - compression
+        self.fold_frame().line_start_y(line)
     }
 
     pub(super) fn animated_line_height_px(&self, line: u64) -> f32 {
-        let height = self.display_map.line_height_px(line);
-        self.fold_animation.as_ref().map_or(height, |animation| {
-            if animation
-                .changed_ranges
-                .iter()
-                .any(|range| range.contains(&line))
-            {
-                height * animation.scale()
-            } else {
-                height
-            }
-        })
+        if self.fold_animation.is_none() {
+            return self.display_map.line_height_px(line);
+        }
+        let frame = self.fold_frame();
+        (frame.line_start_y(line + 1) - frame.line_start_y(line)).max(0.)
     }
 
     pub(super) fn animated_document_height(&self) -> f32 {
@@ -877,41 +882,12 @@ impl SemanticEditor {
         let base = self.display_map.visible_line_count() as f32;
         self.fold_animation.as_ref().map_or(base, |animation| {
             let changed = animation.changed_line_count() as f32;
-            (base - changed * (1.0 - animation.scale())).max(0.0)
+            (base - changed * (1.0 - animation.visible_fraction())).max(0.0)
         })
     }
 
     pub(super) fn animated_line_at_y(&self, y: f32) -> u64 {
-        let line_count = self.display_map.line_count();
-        if line_count == 0 {
-            return 0;
-        }
-        let total_height = self.animated_document_height();
-        let target = y.max(0.0).min((total_height - 0.01).max(0.0));
-        let (mut low, mut high) = (0, line_count);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if self.animated_line_start_y(middle + 1) <= target {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        low.min(line_count - 1)
-    }
-
-    pub(super) fn animated_visible_line_range(
-        &self,
-        snapshot: &DocumentSnapshot,
-        scroll_y: f32,
-        viewport_height: f32,
-    ) -> Range<u64> {
-        let first = self.animated_line_at_y(scroll_y).min(snapshot.len_lines());
-        let last = self
-            .animated_line_at_y(scroll_y.max(0.0) + viewport_height.max(0.0))
-            .saturating_add(2)
-            .min(snapshot.len_lines());
-        first..last.max(first)
+        self.fold_frame().line_at_y(y)
     }
 
     /// Leaves scrollable space below the final line for a floating pane toolbar.
@@ -1988,13 +1964,14 @@ mod tests {
     fn local_fold_animation_eases_between_expanded_and_collapsed_scales() {
         let mut animation = EditorFoldAnimation {
             revision: 1,
-            changed_ranges: Arc::from(std::iter::once(1..3).collect::<Vec<_>>()),
+            blocks: fold_frame::FoldBlocks::new(std::iter::once(1..3).collect()),
+            changing_markers: HashSet::from([0]),
             target: Arc::new(folding::EditorFoldProjection {
                 hidden_ranges: std::iter::once(1..3).collect(),
                 marker_lines: HashSet::from([0]),
                 ..Default::default()
             }),
-            collapsing: true,
+            direction: FoldDirection::Collapse,
             anchor: FoldScrollAnchor {
                 line: 0,
                 viewport_y: 0.0,
@@ -2002,13 +1979,13 @@ mod tests {
             started_at: None,
             progress: 0.0,
         };
-        assert_eq!(animation.scale(), 1.0);
+        assert_eq!(animation.visible_fraction(), 1.0);
         animation.progress = 1.0;
-        assert_eq!(animation.scale(), 0.0);
-        animation.collapsing = false;
-        assert_eq!(animation.scale(), 1.0);
+        assert_eq!(animation.visible_fraction(), 0.0);
+        animation.direction = FoldDirection::Expand;
+        assert_eq!(animation.visible_fraction(), 1.0);
         animation.progress = 0.0;
-        assert_eq!(animation.scale(), 0.0);
+        assert_eq!(animation.visible_fraction(), 0.0);
     }
 
     #[gpui::test]

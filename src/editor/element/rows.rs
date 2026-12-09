@@ -1,12 +1,11 @@
 //! Decides which source lines this frame paints, and shapes each of them into
 //! a paint row plus its background quads, link hits and caret.
 use std::collections::HashMap;
-use std::ops::Range;
 
 use gpui::TextStyle;
 
 use crate::document::{DocumentFormat, DocumentSnapshot, Selection};
-use crate::editor::layout_map::EditorLayoutMap;
+use crate::editor::fold_frame::FoldFrame;
 use crate::editor::table_layout::TableVisualLayout;
 use crate::theme::Theme;
 
@@ -14,87 +13,6 @@ use crate::editor::inline_image::INLINE_IMAGE_VERTICAL_PADDING;
 
 use super::state::InlineImage;
 use super::*;
-
-pub(super) const MAX_ANIMATED_PAINT_LINES: u64 = 192;
-pub(super) fn animated_paint_lines(
-    display_map: &EditorLayoutMap,
-    visible_lines: Range<u64>,
-    fold_ranges: &[Range<u64>],
-) -> Vec<u64> {
-    if visible_lines.is_empty() {
-        return Vec::new();
-    }
-    if fold_ranges.is_empty() {
-        return visible_source_lines(display_map, visible_lines);
-    }
-
-    let mut unchanged = Vec::new();
-    let mut animated_segments = Vec::new();
-    let mut cursor = visible_lines.start;
-    for range in fold_ranges {
-        let start = range.start.max(visible_lines.start).min(visible_lines.end);
-        let end = range.end.max(visible_lines.start).min(visible_lines.end);
-        if cursor < start {
-            unchanged.extend(visible_source_lines(display_map, cursor..start));
-        }
-        if start < end {
-            let first = display_map.visible_ordinal_for_line(start);
-            let last = display_map.visible_ordinal_for_line(end);
-            if first < last {
-                animated_segments.push((first, last));
-            }
-        }
-        cursor = cursor.max(end);
-    }
-    if cursor < visible_lines.end {
-        unchanged.extend(visible_source_lines(display_map, cursor..visible_lines.end));
-    }
-
-    let animated_count = animated_segments
-        .iter()
-        .map(|(start, end)| end - start)
-        .sum::<u64>();
-    if animated_count <= MAX_ANIMATED_PAINT_LINES {
-        for (start, end) in animated_segments {
-            unchanged.extend(visible_source_ordinals(display_map, start..end));
-        }
-    } else {
-        for sample in 0..MAX_ANIMATED_PAINT_LINES {
-            let rank = sample * (animated_count - 1) / (MAX_ANIMATED_PAINT_LINES - 1);
-            let mut remaining = rank;
-            for &(start, end) in &animated_segments {
-                let count = end - start;
-                if remaining < count {
-                    if let Some(line) =
-                        display_map.source_line_for_visible_ordinal(start + remaining)
-                    {
-                        unchanged.push(line);
-                    }
-                    break;
-                }
-                remaining -= count;
-            }
-        }
-    }
-    unchanged.sort_unstable();
-    unchanged.dedup();
-    unchanged
-}
-
-pub(super) fn visible_source_lines(display_map: &EditorLayoutMap, lines: Range<u64>) -> Vec<u64> {
-    let start = display_map.visible_ordinal_for_line(lines.start);
-    let end = display_map.visible_ordinal_for_line(lines.end);
-    visible_source_ordinals(display_map, start..end)
-}
-
-pub(super) fn visible_source_ordinals(
-    display_map: &EditorLayoutMap,
-    ordinals: Range<u64>,
-) -> Vec<u64> {
-    ordinals
-        .filter_map(|ordinal| display_map.source_line_for_visible_ordinal(ordinal))
-        .collect()
-}
 
 pub(super) struct RowShaping<'a> {
     pub(super) highlighter: syntax::EditorRowHighlighter<'a>,
@@ -114,9 +32,7 @@ pub(super) struct RowShaping<'a> {
     pub(super) selection: Selection,
     pub(super) marked: Option<ByteRange>,
     pub(super) scroll_y: f32,
-    pub(super) fold_animation_active: bool,
-    pub(super) fold_ranges: Arc<[Range<u64>]>,
-    pub(super) fold_scale: f32,
+    pub(super) fold_frame: FoldFrame<'a>,
     pub(super) text_origin_x: Pixels,
     pub(super) wrap_width: f32,
     pub(super) inline_images: &'a HashMap<u64, InlineImage>,
@@ -160,15 +76,12 @@ impl RowShaping<'_> {
         let content_range = source_line.visible_range;
         let mut display = source_line.display;
         let folded = self.editor.has_fold_marker(line_number);
-        let line_animation_scale = if self
-            .fold_ranges
-            .iter()
-            .any(|range| range.contains(&line_number))
-        {
-            self.fold_scale
-        } else {
-            1.0
-        };
+        let marker_dots = self
+            .editor
+            .fold_animation
+            .as_ref()
+            .and_then(|animation| animation.transitioning_marker_dots(line_number));
+        let reserve_marker = folded || marker_dots.is_some();
         let fallback_style;
         let line_style = if self.generated {
             fallback_style = syntax::EditorLineStyle::pending_fallback(source_content_range);
@@ -243,7 +156,7 @@ impl RowShaping<'_> {
             .soft_wrap()
             .then_some(px(row_wrap_width));
         let row_text_origin_x = self.text_origin_x + px(text_inset);
-        let display_text = folded_display_text(display.text.clone(), folded);
+        let display_text = folded_display_text(display.text.clone(), reserve_marker);
         let inline_image_source = (!folded)
             .then(|| self.inline_images.get(&line_number).cloned())
             .flatten();
@@ -301,9 +214,19 @@ impl RowShaping<'_> {
             let projection = presentation.apply(&mut semantic_row);
             if projection.has_replacements() {
                 display = display.then(projection);
-                text = folded_display_text(display.text.clone(), folded).into();
+                text = folded_display_text(display.text.clone(), reserve_marker).into();
                 base_run.len = text.len();
                 marked_display = local_marked(self.marked, content_range, &display);
+            }
+            if let Some(visible) = marker_dots
+                && visible < crate::editor::folding::FOLD_MARKER.len()
+            {
+                // Shape the complete suffix at every step so its wrap position stays fixed.
+                semantic_row.push(syntax::EditorSemanticSpan {
+                    bytes: display.text.len() + visible..text.len(),
+                    color: Some(syntax::EditorColorToken::Hidden),
+                    ..Default::default()
+                });
             }
             let mut runs = syntax::runs_from_spans(
                 &semantic_row,
@@ -482,18 +405,15 @@ impl RowShaping<'_> {
         let total_height =
             metrics.before + visual_rows as f32 * metrics.line_height + metrics.after;
         let trailing_height = self.editor.display_map.trailing_height(line_number);
-        // A fold transition may paint a sparse sample, so those rows need absolute animated
-        // coordinates. Normal editing paints contiguous visible rows and deliberately uses
-        // the heights shaped in this frame; after a window-width change that avoids showing
-        // one stale-baseline frame followed by a visible correction.
-        let block_top_y = if self.fold_animation_active {
-            self.editor.animated_line_start_y(line_number)
+        let animating = self.editor.fold_animation.is_some();
+        let (block_top_y, shell) = if animating {
+            self.fold_frame.row(line_number)
         } else {
-            self.next_y
+            (self.next_y, None)
         };
         // The first visible paragraph can gain or lose a wrap. Use its measured
         // height for this paint as well as for the scroll position committed after it.
-        if self.rows.is_empty() && !self.fold_animation_active && self.scroll_y > block_top_y {
+        if self.rows.is_empty() && !animating && self.scroll_y > block_top_y {
             let old_height = self.editor.display_map.line_height_px(line_number);
             let new_height = total_height + trailing_height;
             if (new_height - old_height).abs() > 0.01
@@ -511,9 +431,19 @@ impl RowShaping<'_> {
         }
         let block_top = self.bounds.top() + px(block_top_y - self.scroll_y);
         let origin_y = block_top + px(metrics.before);
-        let animated_height = total_height * line_animation_scale;
-        let animation_clip_y =
-            (line_animation_scale < 0.999).then_some((block_top, block_top + px(animated_height)));
+        let block_bottom = block_top + px(total_height);
+        let animation_clip_y = shell.map(|clip| {
+            let top = self.bounds.top() - px(self.scroll_y);
+            (top + px(clip.start), top + px(clip.end))
+        });
+        let (visible_top, visible_bottom) = animation_clip_y
+            .map_or((block_top, block_bottom), |(top, bottom)| {
+                (block_top.max(top), block_bottom.min(bottom))
+            });
+        if visible_bottom <= visible_top {
+            return;
+        }
+        let fully_visible = visible_top == block_top && visible_bottom == block_bottom;
         let inline_image = inline_image_source.as_ref().map(|image| {
             let image_bounds = Bounds::new(
                 point(row_text_origin_x, origin_y),
@@ -532,8 +462,8 @@ impl RowShaping<'_> {
             range: source_line.visible_range,
             line,
             origin_y,
-            visible_top: block_top,
-            visible_bottom: block_top + px(animated_height),
+            visible_top,
+            visible_bottom,
             text_origin_x: row_text_origin_x,
             line_height: px(metrics.line_height),
             display,
@@ -546,7 +476,7 @@ impl RowShaping<'_> {
         // transition skips it because the row is only partially painted.
         if let (Some(preview), Some(source)) = (inline_image.as_ref(), inline_image_source.as_ref())
             && self.document_format == DocumentFormat::Org
-            && line_animation_scale >= 0.999
+            && fully_visible
         {
             self.image_resize_handles
                 .push(InlineImageResizeHandlePaint::new(
@@ -562,7 +492,13 @@ impl RowShaping<'_> {
                 ));
         }
 
-        if !semantic_row.is_empty() && inline_image.is_none() && line_animation_scale >= 0.999 {
+        let decoration_starts = [
+            self.tag_pill_quads.len(),
+            self.swatch_quads.len(),
+            self.hover_quads.len(),
+            self.selection_quads.len(),
+        ];
+        if !semantic_row.is_empty() && inline_image.is_none() {
             push_tag_pill_quads(
                 &mut self.tag_pill_quads,
                 &hit,
@@ -575,7 +511,7 @@ impl RowShaping<'_> {
 
         // Document-authored hex colors ride in the background layer, below
         // hover, search and selection, so those highlights stay visible.
-        if inline_image.is_none() && line_animation_scale >= 0.999 {
+        if inline_image.is_none() {
             push_swatch_quads(
                 &mut self.swatch_quads,
                 &hit,
@@ -589,7 +525,6 @@ impl RowShaping<'_> {
         if matches!(line_style.id, syntax::EditorStyleId::Heading(_))
             && !folded
             && inline_image.is_none()
-            && line_animation_scale >= 0.999
             && let Some((range, ratio)) =
                 crate::org_syntax::cookie::trailing_progress(&hit.layout.text)
         {
@@ -624,7 +559,6 @@ impl RowShaping<'_> {
                     .find(|hit| hit.line == line && hit.display_range == *range)
             })
             && inline_image.is_none()
-            && line_animation_scale >= 0.999
         {
             push_link_hover_quad(
                 &mut self.hover_quads,
@@ -732,8 +666,7 @@ impl RowShaping<'_> {
                 );
             }
         }
-        if inline_image.is_none() && selected_start < selected_end && line_animation_scale >= 0.999
-        {
+        if inline_image.is_none() && selected_start < selected_end {
             let source_local_start = selected_start
                 .saturating_sub(content_range.start.0)
                 .min(content_range.len()) as usize;
@@ -756,7 +689,7 @@ impl RowShaping<'_> {
             && self.selection.is_empty()
             && self.selection.head() >= content_range.start
             && self.selection.head() <= content_range.end
-            && line_animation_scale >= 0.999
+            && fully_visible
         {
             self.caret = if let Some(image) = inline_image.as_ref() {
                 Some(PaintedCaret::image_edge(
@@ -776,6 +709,27 @@ impl RowShaping<'_> {
                 )
             };
         }
+        if !fully_visible {
+            for (quads, start) in [
+                &mut self.tag_pill_quads,
+                &mut self.swatch_quads,
+                &mut self.hover_quads,
+                &mut self.selection_quads,
+            ]
+            .into_iter()
+            .zip(decoration_starts)
+            {
+                quads
+                    .extract_if(start.., |quad| {
+                        let top = quad.bounds.top().max(visible_top);
+                        let bottom = quad.bounds.bottom().min(visible_bottom);
+                        quad.bounds.origin.y = top;
+                        quad.bounds.size.height = bottom - top;
+                        bottom <= top
+                    })
+                    .for_each(drop);
+            }
+        }
         self.rows.push(PaintRow {
             preview_runs: runs,
             hit,
@@ -793,15 +747,15 @@ impl RowShaping<'_> {
                 line_style.id,
                 anchor.is_some(),
                 Bounds::new(
-                    point(row_text_origin_x, block_top),
-                    size(px(row_background_width), px(animated_height)),
+                    point(row_text_origin_x, visible_top),
+                    size(px(row_background_width), visible_bottom - visible_top),
                 ),
                 self.theme,
             ),
             animation_clip_y,
             inline_image,
         });
-        if !self.fold_animation_active {
+        if !animating {
             self.next_y += total_height + trailing_height;
         }
     }

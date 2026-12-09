@@ -45,6 +45,7 @@ pub(super) struct EditorLayoutMap {
     line_height: f32,
     pub(super) bottom_overlay_clearance: f32,
     fold_viewport_end: f32,
+    height_revision: u64,
     max_shaped_line_bytes: usize,
     soft_wrap: bool,
     line_count: u64,
@@ -64,6 +65,7 @@ impl Default for EditorLayoutMap {
             line_height: super::LINE_HEIGHT,
             bottom_overlay_clearance: 0.0,
             fold_viewport_end: 0.0,
+            height_revision: 0,
             max_shaped_line_bytes: DEFAULT_MAX_SHAPED_LINE_BYTES,
             soft_wrap: true,
             line_count: 0,
@@ -121,6 +123,12 @@ impl EditorLayoutMap {
     pub(super) fn visible_ordinal_for_line(&self, line: u64) -> u64 {
         let line = line.min(self.line_count);
         line - self.hidden_before(line)
+    }
+
+    pub(super) fn visible_lines(&self, lines: Range<u64>) -> impl Iterator<Item = u64> + '_ {
+        let ordinals =
+            self.visible_ordinal_for_line(lines.start)..self.visible_ordinal_for_line(lines.end);
+        ordinals.filter_map(|ordinal| self.source_line_for_visible_ordinal(ordinal))
     }
 
     pub(super) fn source_line_for_visible_ordinal(&self, ordinal: u64) -> Option<u64> {
@@ -421,7 +429,12 @@ impl EditorLayoutMap {
         self.rebuild_fenwick();
     }
 
+    pub(super) fn height_revision(&self) -> u64 {
+        self.height_revision
+    }
+
     fn rebuild_fenwick(&mut self) {
+        self.height_revision = self.height_revision.wrapping_add(1);
         self.height_fenwick = vec![0; self.line_count.div_ceil(CHUNK_LINES) as usize + 1];
         let baseline = pixels_to_fixed(self.line_height);
         for (&chunk, heights) in &self.measured_heights {
@@ -499,6 +512,7 @@ impl EditorLayoutMap {
                 .or_insert_with(|| Box::new([0; CHUNK_LINES as usize]))[local] = total_height;
         }
         if height_changed {
+            self.height_revision = self.height_revision.wrapping_add(1);
             let delta = i64::from(total_height) - i64::from(old_height);
             let mut index = chunk as usize + 1;
             while index < self.height_fenwick.len() {

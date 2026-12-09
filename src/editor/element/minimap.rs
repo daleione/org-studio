@@ -18,7 +18,6 @@ use crate::editor::minimap_media::geometry as editor_minimap_media_geometry;
 
 use super::PrepaintState;
 use super::minimap_raster::MinimapRasterRequest;
-use super::rows::visible_source_lines;
 
 pub(super) struct MinimapPaint {
     pub(super) bounds: Bounds<Pixels>,
@@ -222,7 +221,9 @@ pub(super) fn build_minimap(
             .line_at_y(end_y.min(request_layout.total_height()))
             .saturating_add(1)
             .min(snapshot.len_lines());
-        let source_lines = visible_source_lines(request_layout.as_ref(), first_line..last_line);
+        let source_lines = request_layout
+            .visible_lines(first_line..last_line)
+            .collect::<Vec<_>>();
         let mut raster_lines = vec![None; row_count];
         let mut media_candidates = Vec::with_capacity(source_lines.len());
         for &line in &source_lines {

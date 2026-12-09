@@ -545,20 +545,6 @@ fn table_range_ending_at_a_cell_wrap_uses_the_previous_rows_text_width(cx: &mut 
     });
 }
 
-#[test]
-fn large_fold_animations_shape_only_a_bounded_sample_of_changed_lines() {
-    let mut display_map = EditorLayoutMap::default();
-    display_map.configure(1_000, 700.0);
-
-    let lines = animated_paint_lines(&display_map, 0..1_000, std::slice::from_ref(&(1..999)));
-
-    assert!(lines.len() <= MAX_ANIMATED_PAINT_LINES as usize + 2);
-    assert_eq!(lines.first(), Some(&0));
-    assert_eq!(lines.last(), Some(&999));
-    assert!(lines.contains(&1));
-    assert!(lines.contains(&998));
-}
-
 #[gpui::test]
 fn quoted_color_swatches_stay_within_the_literal(cx: &mut TestAppContext) {
     let (editor, view) = caret_editor(cx, r##"Palette: "#24678A", "#D4AC6280"."##);

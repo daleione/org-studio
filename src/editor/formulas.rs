@@ -3,12 +3,12 @@ use std::collections::{HashMap, HashSet};
 
 use super::SemanticEditor;
 use crate::{
-    document::{ByteRange, DocumentFormat, DocumentSnapshot, LineIndex, TextSnapshot},
+    document::{ByteRange, DocumentFormat, DocumentSnapshot, LineIndex},
     document_preview::inline::{InlineLayout, InlineTextMetrics, shape_inline_objects},
     math::{FormulaObject, MathDemand, MathKey, MathService, MathStyle},
     org_syntax::math::Formula,
 };
-use gpui::{App, Bounds, Entity, Pixels, TextRun, WindowTextSystem};
+use gpui::{App, Entity, Pixels, TextRun, WindowTextSystem};
 
 #[derive(Default)]
 pub(super) struct VisibleFormulas {
@@ -29,7 +29,7 @@ pub(super) fn key(formula: &Formula) -> MathKey {
 pub(super) fn prepare(
     host: &Entity<SemanticEditor>,
     snapshot: &DocumentSnapshot,
-    bounds: Bounds<Pixels>,
+    visible: &[u64],
     cx: &mut App,
 ) {
     let editor = host.read(cx);
@@ -38,24 +38,22 @@ pub(super) fn prepare(
     {
         return;
     }
-    let visible = editor.animated_visible_line_range(
-        snapshot,
-        editor.scroll_y,
-        f32::from(bounds.size.height),
-    );
-    let range = ByteRange {
-        start: snapshot
-            .line_content_range(LineIndex(visible.start))
-            .map_or(crate::document::ByteOffset(0), |r| r.start),
-        end: snapshot
-            .line_content_range(LineIndex(visible.end))
-            .map_or(crate::document::ByteOffset(snapshot.len_bytes()), |r| {
-                r.start
-            }),
-    };
-    let wanted = snapshot
-        .markdown_index()
-        .formulas(range)
+    let index = snapshot.markdown_index();
+    let wanted = visible
+        .chunk_by(|left, right| *left + 1 == *right)
+        .filter_map(|run| {
+            Some(ByteRange {
+                start: snapshot
+                    .line_content_range(LineIndex(*run.first()?))
+                    .ok()?
+                    .start,
+                end: snapshot
+                    .line_content_range(LineIndex(*run.last()?))
+                    .ok()?
+                    .end,
+            })
+        })
+        .flat_map(|range| index.formulas(range))
         .filter(|(r, _)| {
             !editor
                 .source_reveals()

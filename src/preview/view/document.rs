@@ -383,11 +383,8 @@ fn render_fold_shell(
 }
 
 fn fold_shell_geometry(direction: FoldDirection, delta: f32, distance: f32) -> (f32, f32) {
-    let delta = crate::motion::FOLD_MOTION.ease(delta);
-    match direction {
-        FoldDirection::Collapse => (distance * (1.0 - delta), -distance * delta),
-        FoldDirection::Expand => (distance * delta, -distance * (1.0 - delta)),
-    }
+    let height = distance * direction.visible_fraction(delta);
+    (height, height - distance)
 }
 
 fn render_fold_shell_row(

@@ -11,7 +11,6 @@ use crate::editor::{SemanticEditor, layout_map::EditorLayoutMap, syntax};
 
 use super::blocks::editor_block_wrap_width;
 use super::minimap_table::MinimapTableShaper;
-use super::rows::visible_source_lines;
 use super::text::folded_display_text;
 use crate::editor::inline_image::{
     INLINE_IMAGE_VERTICAL_PADDING, image_sizing, resolved_image_size,
@@ -152,7 +151,9 @@ pub(super) fn schedule_minimap_layout_preparation(
                 return None;
             }
             let chunk_end = (chunk_start + YIELD_LINE_INTERVAL).min(line_count);
-            let source_lines = visible_source_lines(&layout, chunk_start..chunk_end);
+            let source_lines = layout
+                .visible_lines(chunk_start..chunk_end)
+                .collect::<Vec<_>>();
             let mut style_query = syntax::SparseEditorStyleSnapshot::query_lines(
                 &request.key.path,
                 &request.snapshot,

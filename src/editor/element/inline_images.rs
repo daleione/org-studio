@@ -13,6 +13,7 @@ use super::*;
 pub(super) fn resolve_inline_images(
     host: &gpui::Entity<SemanticEditor>,
     snapshot: &DocumentSnapshot,
+    visible: &[u64],
     bounds: Bounds<Pixels>,
     wrap_width: f32,
     window: &mut Window,
@@ -38,13 +39,9 @@ pub(super) fn resolve_inline_images(
         let editor = host.read(cx);
         let document_path = editor.session.read(cx).syntax_path().to_path_buf();
         if crate::syntax_highlighting::language_for_path(&document_path).is_none() {
-            let visible_lines = editor.animated_visible_line_range(
-                snapshot,
-                editor.scroll_y,
-                f32::from(bounds.size.height),
-            );
-            visible_lines
-                .filter(|line| !editor.display_map.is_hidden(*line))
+            visible
+                .iter()
+                .copied()
                 .filter_map(|line| {
                     if linked.contains_key(&line) {
                         return None;

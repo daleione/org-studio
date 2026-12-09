@@ -447,7 +447,10 @@ fn fold_animation_keeps_plots_outside_its_region_visible(cx: &mut gpui::TestAppC
         window.focus(&focus_handle, cx);
     });
     for (boundary, expected_plots) in [("#+begin_src", 2), ("* Details", 1)] {
-        for collapsing in [true, false] {
+        for direction in [
+            crate::motion::FoldDirection::Collapse,
+            crate::motion::FoldDirection::Expand,
+        ] {
             editor.update(view, |editor, cx| {
                 editor.set_selection(
                     Selection::caret(ByteOffset(source.find(boundary).unwrap() as u64)),
@@ -459,7 +462,7 @@ fn fold_animation_keeps_plots_outside_its_region_visible(cx: &mut gpui::TestAppC
                 view.update(|window, cx| {
                     editor.update(cx, |editor, cx| {
                         let animation = editor.fold_animation.as_mut().unwrap();
-                        assert_eq!(animation.collapsing, collapsing);
+                        assert_eq!(animation.direction, direction);
                         animation.progress = progress;
                         cx.notify();
                     });
@@ -473,7 +476,7 @@ fn fold_animation_keeps_plots_outside_its_region_visible(cx: &mut gpui::TestAppC
                             .filter(|handle| { handle.axis == crate::plot::PlotResizeAxis::Both })
                             .count(),
                         expected_plots,
-                        "{boundary}, {collapsing}, {progress}"
+                        "{boundary}, {direction:?}, {progress}"
                     );
                     let first = editor
                         .inline_image_handles

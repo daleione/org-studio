@@ -7,6 +7,8 @@ use std::{cell::RefCell, collections::HashSet, path::Path, sync::Arc};
 
 pub(super) use crate::document::GlobalVisibility;
 
+pub(super) const FOLD_MARKER: &str = "...";
+
 #[derive(Default)]
 pub(super) struct EditorFoldState {
     headings: Vec<FoldedHeading>,

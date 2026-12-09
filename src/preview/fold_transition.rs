@@ -5,11 +5,7 @@ use gpui::{ListState, Window};
 
 use super::{PreviewSnapshot, PreviewStyle};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FoldDirection {
-    Collapse,
-    Expand,
-}
+use crate::motion::FoldDirection;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct FoldListEdit {
