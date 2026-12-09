@@ -1,5 +1,6 @@
 use crate::motion::FoldDirection;
 
+mod brackets;
 mod commands;
 mod element;
 mod fold_frame;
@@ -748,6 +749,7 @@ pub struct SemanticEditor {
     syntax_service: Arc<syntax::EditorSyntaxService>,
     layout_anchor: Option<RevisionRange>,
     shape_cache: HashMap<ShapeKey, Arc<WrappedLine>>,
+    rainbow_brackets: bool,
     table_style: crate::settings::EditorTableStyle,
     table_geometry_cache: RefCell<TableGeometryCache>,
     scroll_y: f32,
@@ -1302,6 +1304,7 @@ impl SemanticEditor {
             syntax_service,
             layout_anchor: None,
             shape_cache: HashMap::with_capacity(128),
+            rainbow_brackets: true,
             table_style: Default::default(),
             table_geometry_cache: RefCell::new(TableGeometryCache::default()),
             scroll_y: 0.0,
@@ -1395,6 +1398,13 @@ impl SemanticEditor {
                 self.scroll_x = 0.0;
             }
             self.shape_cache.clear();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_rainbow_brackets(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.rainbow_brackets != enabled {
+            self.rainbow_brackets = enabled;
             cx.notify();
         }
     }

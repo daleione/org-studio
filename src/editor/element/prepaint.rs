@@ -125,7 +125,7 @@ pub(super) fn build_frame(
         mut rows,
         tag_pill_quads,
         swatch_quads,
-        hover_quads,
+        mut hover_quads,
         selection_quads,
         link_hits,
         mut caret,
@@ -182,6 +182,15 @@ pub(super) fn build_frame(
             shaping.image_resize_handles,
         )
     };
+
+    let pair = if editor_focused && selection.is_empty() && marked.is_none() && !generated {
+        super::brackets::active_pair(editor, &snapshot)
+    } else {
+        None
+    };
+    if let Some(pair) = pair {
+        super::brackets::matching_outlines(pair, &rows, &mut hover_quads);
+    }
 
     let (_, visible_top, visible_bottom) =
         editor.minimap_source_viewport(f32::from(bounds.size.height));
@@ -254,6 +263,7 @@ pub(super) fn build_frame(
             host,
             &mut rows,
             caret.as_mut(),
+            pair,
             Bounds::from_corners(
                 point(bounds.left() + px(gutter_width), bounds.top()),
                 point(bounds.right() - px(minimap_visual_width), bounds.bottom()),

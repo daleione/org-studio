@@ -257,6 +257,7 @@ impl WorkspaceWindow {
             ),
             minimap_width: crate::settings::initial_minimap_width(preview_settings.minimap_width),
             minimap_resize_preview: None,
+            rainbow_brackets: preview_settings.rainbow_brackets,
             editor_table_style: preview_settings.editor_table_style,
             reading_style: benchmark_reading_style.unwrap_or(preview_settings.reading_style),
             theme_mode: preview_settings.theme_mode,
@@ -328,6 +329,7 @@ impl WorkspaceWindow {
                 ready.editor_syntax.clone(),
                 cx,
             );
+            editor.set_rainbow_brackets(self.rainbow_brackets, cx);
             editor.set_table_style(self.editor_table_style, cx);
             editor.set_ui_language(self.language, cx);
             editor.set_content_font_size(*self.content_font_sizes.get(pane), cx);
@@ -492,6 +494,7 @@ impl WorkspaceWindow {
             minimap_thumb_visibility: self.minimap_thumb_visibility,
             minimap_width: self.minimap_width,
             sidebar_width: self.file_manager.sidebar_width(),
+            rainbow_brackets: self.rainbow_brackets,
             editor_table_style: self.editor_table_style,
             reading_style: self.reading_style,
             theme_mode: self.theme_mode,
@@ -531,10 +534,7 @@ impl WorkspaceWindow {
                     editor.update(cx, |editor, cx| editor.set_ui_language(language, cx));
                 }
             }
-            cx.set_menus(crate::app::application_menus(
-                language,
-                self.editor_table_style,
-            ));
+            self.refresh_editor_menus(cx);
             self.export.clear_status();
             self.save_preview_settings();
             cx.notify();
@@ -592,6 +592,19 @@ impl WorkspaceWindow {
         }
     }
 
+    fn refresh_editor_menus(&self, cx: &mut Context<Self>) {
+        cx.set_menus(crate::app::application_menus(
+            self.language,
+            self.editor_table_style,
+            self.rainbow_brackets,
+        ));
+    }
+
+    pub(crate) fn toggle_rainbow_brackets(&mut self, cx: &mut Context<Self>) {
+        self.rainbow_brackets = !self.rainbow_brackets;
+        self.editor_appearance_changed(cx);
+    }
+
     pub(crate) fn select_editor_table_style(
         &mut self,
         style: crate::settings::EditorTableStyle,
@@ -601,13 +614,20 @@ impl WorkspaceWindow {
             return;
         }
         self.editor_table_style = style;
-        cx.set_menus(crate::app::application_menus(self.language, style));
+        self.editor_appearance_changed(cx);
+    }
+
+    fn editor_appearance_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_editor_menus(cx);
         for document in self.open_documents() {
             for editor in [&document.editors.left, &document.editors.right]
                 .into_iter()
                 .flatten()
             {
-                editor.update(cx, |editor, cx| editor.set_table_style(style, cx));
+                editor.update(cx, |editor, cx| {
+                    editor.set_rainbow_brackets(self.rainbow_brackets, cx);
+                    editor.set_table_style(self.editor_table_style, cx);
+                });
             }
         }
         self.invalidate_file_overview_frames(cx);

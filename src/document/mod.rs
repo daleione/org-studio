@@ -214,6 +214,11 @@ impl DocumentSnapshot {
         self.document_id
     }
 
+    /// Read bytes from a range with UTF-8 boundaries without copying its contents.
+    pub(crate) fn bytes_in(&self, range: ByteRange) -> impl Iterator<Item = u8> + '_ {
+        self.rope.byte_slice(range.as_usize()).bytes()
+    }
+
     /// Iterate logical lines with the same boundaries as `line_range`, including their terminators.
     pub(crate) fn text_lines(&self, lines: Range<u64>) -> impl Iterator<Item = TextLine<'_>> {
         let start = lines.start.min(self.len_lines()) as usize;

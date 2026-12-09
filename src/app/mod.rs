@@ -363,6 +363,7 @@ pub struct WorkspaceWindow {
     pub(crate) minimap_thumb_visibility: crate::settings::MinimapThumbVisibility,
     pub(crate) minimap_width: Option<u16>,
     pub(crate) minimap_resize_preview: Option<f32>,
+    pub(crate) rainbow_brackets: bool,
     pub(crate) editor_table_style: crate::settings::EditorTableStyle,
     pub(crate) reading_style: crate::preview::PreviewStyleId,
     pub(crate) theme_mode: crate::theme::ThemeMode,

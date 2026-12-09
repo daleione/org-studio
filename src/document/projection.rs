@@ -125,29 +125,24 @@ impl TextProjection {
 
 impl ProjectionMap {
     fn source_to_display(&self, source: usize, bias: Option<Bias>) -> usize {
-        let (mut source_end, mut display_end) = (0, 0);
-        for replacement in &self.replacements {
-            let raw = &replacement.source;
-            let display = &replacement.display;
-            if source < raw.start {
-                break;
-            }
-            if source < raw.end {
-                if source == raw.start {
-                    return display.start;
-                }
-                return match bias.unwrap_or_else(|| nearest_bias(source - raw.start, raw.len())) {
-                    Bias::Left => display.start,
-                    Bias::Right => display.end,
-                };
-            }
-            if raw.is_empty() && source == raw.start && bias == Some(Bias::Left) {
-                return display.start;
-            }
-            source_end = raw.end;
-            display_end = display.end;
+        // At a shared source boundary, left bias stays before all virtual insertions.
+        let count = self.replacements.partition_point(|edit| {
+            edit.source.start < source || (edit.source.start == source && bias != Some(Bias::Left))
+        });
+        let Some(edit) = self.replacements[..count].last() else {
+            return source.min(self.display_len);
+        };
+        if source >= edit.source.end {
+            return (edit.display.end + (source - edit.source.end)).min(self.display_len);
         }
-        (display_end + source.saturating_sub(source_end)).min(self.display_len)
+        let offset = source - edit.source.start;
+        if offset == 0
+            || bias.unwrap_or_else(|| nearest_bias(offset, edit.source.len())) == Bias::Left
+        {
+            edit.display.start
+        } else {
+            edit.display.end
+        }
     }
 
     fn display_to_source(&self, display: usize, bias: Option<Bias>) -> usize {
@@ -239,6 +234,23 @@ mod tests {
         assert_eq!(text.display_to_source_with_bias(0, Bias::Left), 0);
         assert_eq!(text.display_to_source_with_bias(0, Bias::Right), 2);
         assert_eq!(text.display_range(2..6), 0..4);
+    }
+
+    #[test]
+    fn shared_boundary_preserves_insertions_next_to_a_replacement() {
+        let text = TextProjection::new("abcd").replace([
+            (0..1, String::new()),
+            (1..1, "x".into()),
+            (1..1, "yz".into()),
+            (1..3, "UVWX".into()),
+        ]);
+        assert_eq!(text.text, "xyzUVWXd");
+        assert_eq!(text.source_to_display_with_bias(1, Bias::Left), 0);
+        assert_eq!(text.source_to_display_with_bias(1, Bias::Right), 3);
+        assert_eq!(text.source_to_display(1), 3);
+        assert_eq!(text.source_to_display_with_bias(2, Bias::Right), 7);
+        assert_eq!(text.source_to_display(2), 3);
+        assert_eq!(text.display_range(3..4), 7..8);
     }
 
     #[test]

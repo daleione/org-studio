@@ -2,7 +2,7 @@
 //! They cannot wrap the editing line or become part of a selection.
 use super::*;
 use crate::components::UiTextExt;
-use crate::editor::folding::{FOLD_MARKER, SummaryKind};
+use crate::editor::folding::{FOLD_MARKER, InlineClose, SummaryKind};
 use gpui::{AnyElement, AvailableSpace, MouseButton, SharedString, canvas, div, prelude::*, rgb};
 
 struct Hint(String);
@@ -97,7 +97,7 @@ fn item_badge(
     version: (crate::document::DocumentId, crate::document::Revision),
 ) -> impl IntoElement + use<> {
     let fill = rgb(current_theme().fold_accent);
-    let diameter = height * 0.70;
+    let diameter = height * 0.60;
     let label: SharedString = entry.label.clone().into();
     let editor = host.downgrade();
     let hint_editor = editor.clone();
@@ -105,7 +105,7 @@ fn item_badge(
         .id(("json-fold-item", entry.offset.0 as usize))
         .debug_selector(move || format!("json-fold-item-{line}-{i}"))
         .group("json-fold-item")
-        .w(height * 0.79)
+        .w(diameter + px(2.))
         .h(height)
         .flex()
         .items_center()
@@ -145,10 +145,66 @@ fn item_badge(
         })
 }
 
+fn closing_punctuation(
+    row: &PaintRow,
+    suffix: InlineClose,
+    matched: bool,
+) -> Option<impl IntoElement + use<>> {
+    let hit = &row.hit;
+    let height = hit.line_height;
+    let line = hit.line.0;
+    let offset = suffix.pair[0].start.0.checked_sub(hit.range.start.0)?;
+    let opener_index = hit.display.source_to_display(offset as usize);
+    let mut end = 0;
+    let opener = row.preview_runs.iter().find(|run| {
+        end += run.len;
+        end > opener_index
+    })?;
+    let theme = current_theme();
+    Some(
+        div()
+            .id(("json-fold-close", line as usize))
+            .debug_selector(move || format!("json-fold-close-{line}"))
+            .h(height)
+            .flex()
+            .items_center()
+            .font(opener.font.clone())
+            .text_size(hit.layout.font_size())
+            .text_color(opener.color)
+            .child(
+                div()
+                    .relative()
+                    .h(height)
+                    .flex()
+                    .items_center()
+                    .child(suffix.delimiter)
+                    .when(matched, |s| {
+                        s.child(
+                            canvas(
+                                |_, _, _| (),
+                                |bounds, _, window, _| {
+                                    if let Some(outline) = super::brackets::match_outline(bounds) {
+                                        crate::document_preview::quad(window, outline);
+                                    }
+                                },
+                            )
+                            .absolute()
+                            .inset_0()
+                            .size_full(),
+                        )
+                    }),
+            )
+            .when(suffix.trailing_comma, |s| {
+                s.child(div().text_color(rgb(theme.foreground)).child(","))
+            }),
+    )
+}
+
 pub(super) fn prepaint(
     host: &gpui::Entity<SemanticEditor>,
     rows: &mut [PaintRow],
     mut caret: Option<&mut PaintedCaret>,
+    pair: Option<[ByteRange; 2]>,
     viewport: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
@@ -159,8 +215,11 @@ pub(super) fn prepaint(
     let version = (snapshot.document_id(), snapshot.revision());
     let language = editor.ui_language;
     let selection = editor.selection;
+    let animating = editor.fold_animation.is_some();
     let theme = current_theme();
-    for row in rows {
+    let mut remaining = rows;
+    while let Some((row, following)) = remaining.split_first_mut() {
+        remaining = following;
         if !row.json_fold {
             continue;
         }
@@ -183,9 +242,16 @@ pub(super) fn prepaint(
         else {
             continue;
         };
+        if snapshot
+            .line_content_range(row.hit.line)
+            .ok()
+            .is_none_or(|range| range.end != row.hit.range.end)
+        {
+            continue;
+        }
         let height = row.hit.line_height;
         let font_size = (height * 0.59).max(px(9.));
-        let gap = font_size * 0.38;
+        let gap = font_size * 0.22;
         let text_end = row.hit.text_origin_x + end.x;
         let mut x = text_end + gap;
         let y = row.hit.origin_y + end.y;
@@ -222,26 +288,50 @@ pub(super) fn prepaint(
                 .whitespace_nowrap()
                 .font(crate::typography::ui_font(".SystemUIFont"))
                 .text_size(font_size)
-                .text_color(rgb(theme.foreground_dim))
+                .text_color(rgb(theme.foreground_muted))
                 .child_text(s)
         };
         let mut pieces = Vec::new();
         if let Some(summary) = summary {
+            let close = summary.inline_close.and_then(|suffix| {
+                let token = suffix.pair[1];
+                let matched = pair == Some(suffix.pair);
+                // Overscan rows and glyphs outside the fold clip are not visible.
+                let still_visible = animating
+                    && remaining
+                        .binary_search_by_key(&snapshot.line_of_byte(token.start), |r| r.hit.line.0)
+                        .ok()
+                        .and_then(|i| super::brackets::glyph_bounds(&remaining[i].hit, token))
+                        .is_some_and(|cell| cell.intersects(&viewport));
+                let glyph = closing_punctuation(row, suffix, matched)?;
+                Some(Piece::measure(
+                    div().when(still_visible, |s| s.invisible()).child(glyph),
+                    window,
+                    cx,
+                ))
+            });
+            if close.as_ref().is_some_and(|end| end.width > available) {
+                continue;
+            }
+            let available = available - close.as_ref().map_or(px(0.), |end| end.width + gap);
             for (i, entry) in summary.entries.iter().enumerate() {
-                if summary.kind == SummaryKind::Items {
-                    pieces.push(Piece::measure(
-                        item_badge(host, line, i, entry, height, version),
-                        window,
-                        cx,
-                    ));
-                } else {
-                    let separator = if i + 1 < summary.total { "," } else { "" };
-                    pieces.push(Piece::measure(
-                        label(format!("{}{separator}", entry.label)),
-                        window,
-                        cx,
-                    ));
-                }
+                let item = match summary.kind {
+                    SummaryKind::Items => {
+                        item_badge(host, line, i, entry, height, version).into_any_element()
+                    }
+                    SummaryKind::Keys | SummaryKind::Values => {
+                        label(entry.label.clone()).into_any_element()
+                    }
+                };
+                pieces.push(Piece::measure(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(item)
+                        .when(i + 1 < summary.total, |s| s.child(label(",".into()))),
+                    window,
+                    cx,
+                ));
             }
             // Reserve the real measured width of the remainder before accepting a prefix.
             loop {
@@ -273,6 +363,9 @@ pub(super) fn prepaint(
                     }
                     break;
                 }
+            }
+            if !pieces.is_empty() {
+                pieces.extend(close);
             }
         } else {
             let dots = &FOLD_MARKER[..dots.unwrap_or(FOLD_MARKER.len())];

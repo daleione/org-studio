@@ -247,6 +247,22 @@ impl RowShaping<'_> {
             syntax::apply_swatch_text(&mut runs, &semantic_row, self.theme);
             runs
         };
+        let runs = if self.editor.rainbow_brackets && !self.generated {
+            let tokens = self
+                .editor
+                .folds
+                .with_brackets(line_number, |syntax| syntax.in_range(content_range))
+                .unwrap_or_default();
+            super::brackets::color_runs(
+                runs,
+                tokens,
+                content_range.start,
+                &display,
+                &self.theme.bracket_palette,
+            )
+        } else {
+            runs
+        };
         let runs: Arc<[TextRun]> =
             crate::typography::cjk_runs(&text, runs, line_style.id.font_role()).into();
         let shaped_font_size = px(f32::from(self.font_size) * metrics.font_scale);

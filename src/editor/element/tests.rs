@@ -19,6 +19,7 @@ use gpui::{AppContext, Modifiers, px};
 use std::path::Path;
 
 mod blocks;
+mod brackets;
 mod decorations;
 mod folding;
 mod images;

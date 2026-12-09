@@ -21,6 +21,7 @@
 //! - `state`: the frame's data types.
 
 mod blocks;
+mod brackets;
 mod buttons;
 mod cookie;
 mod inline_images;

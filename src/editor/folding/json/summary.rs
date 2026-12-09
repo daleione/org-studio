@@ -1,7 +1,6 @@
 //! Display-only descriptions of the direct children of a folded JSON container.
 use super::*;
 use crate::i18n::Language;
-use tree_sitter::Node;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::editor) enum SummaryKind {
@@ -15,10 +14,19 @@ pub(in crate::editor) struct SummaryEntry {
     pub(in crate::editor) offset: ByteOffset,
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::editor) struct InlineClose {
+    pub(in crate::editor) pair: [ByteRange; 2],
+    pub(in crate::editor) delimiter: &'static str,
+    pub(in crate::editor) trailing_comma: bool,
+}
+
 pub(in crate::editor) struct JsonFoldSummary {
     pub(in crate::editor) kind: SummaryKind,
     pub(in crate::editor) entries: Vec<SummaryEntry>,
     pub(in crate::editor) total: usize,
+    /// Punctuation represented on the opening line when the closing line can be hidden.
+    pub(in crate::editor) inline_close: Option<InlineClose>,
 }
 
 const SHORT_ARRAY: usize = 6;
@@ -54,11 +62,8 @@ impl SummaryKind {
 }
 
 impl JsonFoldTree {
-    pub(in crate::editor::folding) fn summary(&self, line: u64) -> Option<Arc<JsonFoldSummary>> {
-        if let Some(value) = self.summaries.borrow().get(&line) {
-            return Some(value.clone());
-        }
-        let node = self.container(line)?;
+    pub(super) fn summarize(&self, container: &JsonContainer<'_>) -> Option<JsonFoldSummary> {
+        let node = container.node;
         // Incomplete values do not have a reliable count or type.
         if node.has_error() {
             return None;
@@ -112,13 +117,46 @@ impl JsonFoldTree {
                 entry.label = (i + 1).to_string();
             }
         }
-        let summary = Arc::new(JsonFoldSummary {
+        Some(JsonFoldSummary {
             kind,
             entries,
             total,
-        });
-        self.summaries.borrow_mut().insert(line, summary.clone());
-        Some(summary)
+            inline_close: self.inline_close(container),
+        })
+    }
+
+    fn inline_close(&self, container: &JsonContainer<'_>) -> Option<InlineClose> {
+        let [open, close] = container.pair;
+        let line = |byte| {
+            self.snapshot
+                .line_content_range(LineIndex(self.snapshot.line_of_byte(byte)))
+                .ok()
+        };
+        let opening = line(open.start)?;
+        let closing = line(close.start)?;
+        let content = |start, end| {
+            self.snapshot
+                .bytes_in(ByteRange { start, end })
+                .filter(|b| !b.is_ascii_whitespace())
+        };
+        // Any shared content (including a comment or the start of a sibling)
+        // keeps its own source line and normal editing geometry.
+        if content(open.end, opening.end).next().is_some()
+            || content(closing.start, close.start).next().is_some()
+        {
+            return None;
+        }
+        let mut tail = content(close.end, closing.end);
+        let trailing_comma = match tail.next() {
+            None => false,
+            Some(b',') if tail.next().is_none() => true,
+            _ => return None,
+        };
+        Some(InlineClose {
+            pair: container.pair,
+            delimiter: container.rule.close,
+            trailing_comma,
+        })
     }
 
     pub(in crate::editor::folding) fn enclosing_containers(
@@ -156,7 +194,7 @@ impl JsonFoldTree {
         index: usize,
         language: Language,
     ) -> Option<String> {
-        let array = self.container(line)?;
+        let array = self.container(line)?.node;
         if array.has_error() {
             return None;
         }
@@ -285,6 +323,29 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["80", "443", "8080"]
         );
+    }
+
+    #[test]
+    fn inline_closers_only_replace_standalone_closing_lines() {
+        for (body, expected) in [
+            ("[\r\n  {}\r\n  ] \t,", Some("],")),
+            ("{\n  \"x\": 1\n}", Some("}")),
+            ("[\n  1, 2\n]", Some("]")),
+            ("{\n  \"x\": 1\n},", Some("},")),
+            ("[ {},\n  {}\n]", None),
+            ("[\n  {},\n  {}]", None),
+            ("[\n  {}\n], /* retain */", None),
+            ("[\n  {}\n], \"sibling\": 1", None),
+        ] {
+            let snapshot = DocumentSnapshot::from_utf8(body.as_bytes().to_vec()).unwrap();
+            let tree = JsonFoldTree::parse(&snapshot, None);
+            let summary = tree.summary(0).unwrap();
+            let actual = summary.inline_close.map(|c| {
+                assert_eq!(snapshot.copy_range(c.pair[1]), c.delimiter);
+                format!("{}{}", c.delimiter, if c.trailing_comma { "," } else { "" })
+            });
+            assert_eq!(actual.as_deref(), expected, "{body}");
+        }
     }
 
     #[test]

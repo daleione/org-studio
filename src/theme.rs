@@ -52,6 +52,7 @@ pub struct Theme {
     pub caret_background: u32,
     pub caret_foreground: u32,
     pub line_number: u32,
+    pub(crate) bracket_palette: [u32; 8],
     pub(crate) fold_accent: u32,
     pub border: u32,
     pub border_hover: u32,
@@ -130,6 +131,9 @@ pub static ORG_STUDIO_LIGHT: Theme = Theme {
     caret_background: 0x61758f,
     caret_foreground: 0xffffff,
     line_number: 0x92949d,
+    bracket_palette: [
+        0x7936df, 0xb33e05, 0x0060be, 0xc31b5d, 0x097238, 0xa51baa, 0x875c00, 0x00717d,
+    ],
     fold_accent: 0x18533f,
     border: 0xdedfe3,
     border_hover: 0xb8bcc4,
@@ -209,6 +213,9 @@ pub static ORG_STUDIO_DARK: Theme = Theme {
     caret_background: 0x93a9c1,
     caret_foreground: 0x121d28,
     line_number: 0x536171,
+    bracket_palette: [
+        0xc199ff, 0xffa269, 0x70baff, 0xff839e, 0x73de83, 0xf38aef, 0xffd158, 0x4edddc,
+    ],
     fold_accent: 0x30765c,
     border: 0x253445,
     border_hover: 0x33455c,
@@ -446,6 +453,18 @@ mod tests {
         assert!(!system_dark());
         set_theme_mode(ThemeMode::Auto);
         set_system_dark(false);
+    }
+
+    #[test]
+    fn bracket_colors_are_distinct_through_the_full_cycle_in_each_theme() {
+        for theme in [&ORG_STUDIO_LIGHT, &ORG_STUDIO_DARK] {
+            for (depth, color) in theme.bracket_palette.iter().enumerate() {
+                assert!(
+                    !theme.bracket_palette[..depth].contains(color),
+                    "repeated bracket color at depth {depth}"
+                );
+            }
+        }
     }
 
     #[test]

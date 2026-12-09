@@ -14,9 +14,12 @@ use gpui::{Menu, MenuItem, SystemMenuType};
 #[action(namespace = org_studio, no_json)]
 pub(super) struct SetTableStyle(pub(super) EditorTableStyle);
 
+gpui::actions!(org_studio, [ToggleRainbowBrackets]);
+
 pub fn application_menus(
     language: crate::i18n::Language,
     table_style: EditorTableStyle,
+    rainbow_brackets: bool,
 ) -> Vec<Menu> {
     let t = |zh, en| match language {
         crate::i18n::Language::Chinese => zh,
@@ -77,6 +80,11 @@ pub fn application_menus(
             MenuItem::action(t("分屏", "Split"), ShowSplit),
             MenuItem::separator(),
             MenuItem::action(t("自动换行", "Toggle Soft Wrap"), ToggleSoftWrap),
+            MenuItem::action(
+                language.text("editor.rainbow_brackets"),
+                ToggleRainbowBrackets,
+            )
+            .checked(rainbow_brackets),
             MenuItem::submenu(Menu::new(language.text("editor.table.style")).items(
                 EditorTableStyle::ALL.map(|style| {
                     MenuItem::action(language.text(style.label_key()), SetTableStyle(style))

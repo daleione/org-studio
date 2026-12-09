@@ -47,6 +47,8 @@ documented_settings! {
         pub minimap_width: Option<u16>,
         /// 180..420 logical pixels; preferred width before window clamping.
         pub sidebar_width: u16,
+        /// Color matching code brackets by nesting depth, true | false.
+        pub rainbow_brackets: bool,
         /// Editor table appearance, ruled (three horizontal rules and fine column dividers) | source.
         pub editor_table_style: EditorTableStyle,
         /// Reading style, base | warm-clay.
@@ -169,6 +171,7 @@ impl Default for WorkspaceSettings {
             minimap_enabled: true,
             minimap_thumb_visibility: MinimapThumbVisibility::Always,
             minimap_width: None,
+            rainbow_brackets: true,
             editor_table_style: EditorTableStyle::default(),
             sidebar_width: 260,
             reading_style: crate::preview::PreviewStyleId::Base,
@@ -220,6 +223,7 @@ impl WorkspaceSettings {
                 settings.editor_table_style.as_str().to_owned(),
             ),
         );
+        entries.push(("rainbow_brackets", settings.rainbow_brackets.to_string()));
         let missing = entries
             .iter()
             .enumerate()
@@ -348,6 +352,7 @@ impl WorkspaceSettings {
         let mut minimap_thumb_visibility = None;
         let mut minimap_width = None;
         let mut sidebar_width = None;
+        let mut rainbow_brackets = None;
         let mut editor_table_style = None;
         let mut reading_style = None;
         let mut status_outline = None;
@@ -406,6 +411,7 @@ impl WorkspaceSettings {
                         .ok()
                         .filter(|width| (180..=420).contains(width));
                 }
+                "rainbow_brackets" => rainbow_brackets = value.trim().parse::<bool>().ok(),
                 "editor_table_style" => editor_table_style = EditorTableStyle::parse(value.trim()),
                 "reading_style" => {
                     reading_style = crate::preview::PreviewStyleId::parse(value.trim());
@@ -433,6 +439,7 @@ impl WorkspaceSettings {
                 .unwrap_or(MinimapThumbVisibility::Always),
             minimap_width: minimap_width.unwrap_or(None),
             sidebar_width: sidebar_width.unwrap_or(260),
+            rainbow_brackets: rainbow_brackets.unwrap_or(true),
             editor_table_style: editor_table_style.unwrap_or_default(),
             reading_style: reading_style.unwrap_or_default(),
             status_line: StatusLineSettings {
@@ -477,6 +484,7 @@ impl WorkspaceSettings {
                 .map(|width| width.to_string())
                 .unwrap_or_else(|| "auto".to_owned()),
         );
+        append_setting(&mut source, "rainbow_brackets", self.rainbow_brackets);
         append_setting(&mut source, "sidebar_width", self.sidebar_width);
         append_setting(
             &mut source,
@@ -729,6 +737,7 @@ mod tests {
             minimap_thumb_visibility: MinimapThumbVisibility::Hover,
             minimap_width: Some(176),
             sidebar_width: 312,
+            rainbow_brackets: false,
             editor_table_style: EditorTableStyle::Source,
             reading_style: crate::preview::PreviewStyleId::WarmClay,
             status_line: StatusLineSettings {

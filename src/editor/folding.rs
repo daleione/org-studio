@@ -1,5 +1,5 @@
 mod json;
-pub(super) use json::{JsonFoldSummary, SummaryEntry, SummaryKind};
+pub(super) use json::{InlineClose, JsonFoldSummary, SummaryEntry, SummaryKind};
 
 use crate::document::{
     ByteOffset, DocumentFormat, DocumentId, DocumentSnapshot, HeadingIndex, LineIndex,
@@ -42,6 +42,7 @@ struct FoldedBlock {
 struct BlockRegion {
     source: crate::document::ByteRange,
     start_line: u64,
+    /// Exclusive end of the lines hidden after the opening line.
     end_line: u64,
 }
 
@@ -318,6 +319,14 @@ impl EditorFoldState {
         }
     }
 
+    pub(super) fn with_brackets<T>(
+        &self,
+        line: u64,
+        f: impl FnOnce(super::brackets::BracketSyntax<'_>) -> T,
+    ) -> Option<T> {
+        self.with_json_tree(line, |tree| tree.brackets().map(f))
+    }
+
     pub(super) fn json_summary(&self, line: u64) -> Option<Arc<JsonFoldSummary>> {
         self.with_json_tree(line, |tree| tree.summary(line))
     }
@@ -346,8 +355,8 @@ impl EditorFoldState {
     }
 
     pub(super) fn json_disclosure(&self, line: u64) -> bool {
-        self.with_json_tree(line, |tree| tree.region(line))
-            .is_some()
+        self.with_json_tree(line, |tree| Some(tree.can_fold(line)))
+            .unwrap_or(false)
     }
 
     pub(super) fn toggle_block(

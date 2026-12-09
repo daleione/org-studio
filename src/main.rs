@@ -307,6 +307,7 @@ fn main() {
         cx.set_menus(org_studio::app::application_menus(
             settings.language,
             settings.editor_table_style,
+            settings.rainbow_brackets,
         ));
         cx.intercept_keystrokes(WorkspaceWindow::intercept_fullscreen_escape)
             .detach();

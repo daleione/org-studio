@@ -710,6 +710,11 @@ impl Render for WorkspaceWindow {
             .on_action(cx.listener(|this, _: &ShowEditor, _, cx| this.show_editor(cx)))
             .on_action(cx.listener(|this, _: &ShowReading, _, cx| this.show_reading(cx)))
             .on_action(cx.listener(|this, _: &ShowSplit, _, cx| this.show_split(cx)))
+            .on_action(
+                cx.listener(|this, _: &super::menus::ToggleRainbowBrackets, _, cx| {
+                    this.toggle_rainbow_brackets(cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleSoftWrap, _, cx| this.toggle_soft_wrap(cx)))
             .on_action(
                 cx.listener(|this, _: &crate::editor::RunSourceBlock, window, cx| {

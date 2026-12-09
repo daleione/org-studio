@@ -3,6 +3,7 @@
   "editor.json.item": "{n} 项",
   "editor.json.fields": "{n} 个字段",
   "editor.json.field": "{n} 个字段",
+  "editor.rainbow_brackets": "彩虹括号",
   "editor.table.style": "编辑器表格外观",
   "editor.table.ruled": "三线表",
   "editor.table.source": "字符表格",

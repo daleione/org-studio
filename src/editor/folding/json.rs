@@ -1,19 +1,45 @@
 //! The syntax tree is also the fold index. Looking up a disclosure only visits
 //! containers crossing the end of its source line, including in incomplete JSON.
 mod summary;
-pub(in crate::editor) use summary::{JsonFoldSummary, SummaryEntry, SummaryKind};
+pub(in crate::editor) use summary::{InlineClose, JsonFoldSummary, SummaryEntry, SummaryKind};
 
 use super::BlockRegion;
 use crate::document::{
     ByteOffset, ByteRange, DocumentSnapshot, LineIndex, RevisionDelta, TextSnapshot,
 };
+use crate::editor::brackets::{BracketRule, BracketSyntax};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
-use tree_sitter::{InputEdit, Parser, Point, Tree};
+use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
+
+const RULES: &[BracketRule] = &[
+    BracketRule {
+        container: "object",
+        open: "{",
+        close: "}",
+    },
+    BracketRule {
+        container: "array",
+        open: "[",
+        close: "]",
+    },
+];
+
+struct JsonContainer<'tree> {
+    node: Node<'tree>,
+    pair: [ByteRange; 2],
+    rule: BracketRule,
+}
+
+#[derive(Clone)]
+struct JsonFold {
+    region: BlockRegion,
+    summary: Option<Arc<JsonFoldSummary>>,
+}
 
 pub(super) struct JsonFoldTree {
     snapshot: DocumentSnapshot,
     tree: Option<Tree>,
-    summaries: RefCell<HashMap<u64, Arc<JsonFoldSummary>>>,
+    folds: RefCell<HashMap<u64, JsonFold>>,
 }
 
 impl JsonFoldTree {
@@ -56,7 +82,7 @@ impl JsonFoldTree {
         Self {
             snapshot: snapshot.clone(),
             tree,
-            summaries: RefCell::default(),
+            folds: RefCell::default(),
         }
     }
 
@@ -140,19 +166,48 @@ impl JsonFoldTree {
         *self = Self::parse(snapshot, edited);
     }
 
-    pub(super) fn region(&self, line: u64) -> Option<BlockRegion> {
-        let node = self.container(line)?;
-        Some(BlockRegion {
-            source: ByteRange::new(node.start_byte() as u64, node.start_byte() as u64 + 1),
-            start_line: line,
-            end_line: self
-                .snapshot
-                .line_of_byte(ByteOffset(node.end_byte() as u64 - 1)),
+    pub(super) fn brackets(&self) -> Option<BracketSyntax<'_>> {
+        Some(BracketSyntax {
+            tree: self.tree.as_ref()?,
+            rules: RULES,
         })
     }
 
-    fn container(&self, line: u64) -> Option<tree_sitter::Node<'_>> {
-        let root = self.tree.as_ref()?.root_node();
+    pub(super) fn can_fold(&self, line: u64) -> bool {
+        self.folds.borrow().contains_key(&line) || self.container(line).is_some()
+    }
+
+    pub(super) fn region(&self, line: u64) -> Option<BlockRegion> {
+        Some(self.fold(line)?.region)
+    }
+
+    pub(super) fn summary(&self, line: u64) -> Option<Arc<JsonFoldSummary>> {
+        self.fold(line)?.summary
+    }
+
+    fn fold(&self, line: u64) -> Option<JsonFold> {
+        if let Some(fold) = self.folds.borrow().get(&line) {
+            return Some(fold.clone());
+        }
+        let container = self.container(line)?;
+        let [open, close] = container.pair;
+        let summary = self.summarize(&container).map(Arc::new);
+        let includes_close = summary.as_ref().is_some_and(|s| s.inline_close.is_some());
+        let fold = JsonFold {
+            region: BlockRegion {
+                source: open,
+                start_line: line,
+                end_line: self.snapshot.line_of_byte(close.start) + u64::from(includes_close),
+            },
+            summary,
+        };
+        self.folds.borrow_mut().insert(line, fold.clone());
+        Some(fold)
+    }
+
+    fn container(&self, line: u64) -> Option<JsonContainer<'_>> {
+        let syntax = self.brackets()?;
+        let root = syntax.tree.root_node();
         let row = self.snapshot.line_range(LineIndex(line)).ok()?;
         let after_body = self.snapshot.line_range(LineIndex(line + 2)).ok()?.start;
         let mut node = root.named_descendant_for_byte_range(
@@ -167,16 +222,12 @@ impl JsonFoldTree {
                 break;
             }
             if (node.start_byte() as u64) < row.end.0
-                && matches!(node.kind(), "object" | "array")
                 && node.named_child_count() > 0
-                && let Some(open) = node.child(0)
-                && let Some(close) = node.child(node.child_count().checked_sub(1)? as u32)
-                && matches!((open.kind(), close.kind()), ("{", "}") | ("[", "]"))
-                && !open.is_missing()
-                && !close.is_missing()
-                && close.start_byte() as u64 >= after_body.0
+                && let Some(rule) = syntax.rule(node)
+                && let Some(pair) = rule.pair(node)
+                && pair[1].start >= after_body
             {
-                region = Some(node);
+                region = Some(JsonContainer { node, pair, rule });
             }
             let Some(parent) = node.parent() else { break };
             node = parent;
@@ -205,12 +256,12 @@ mod tests {
         for (source, expected) in [
             (
                 "[\r\n  {},\r\n  [\r\n  ],\r\n  \"{[\\\"]}\"\r\n]",
-                vec![(0, 5)],
+                vec![(0, 6)],
             ),
-            ("{\n  \"items\": [\n    1\n  ]", vec![(1, 3)]),
+            ("{\n  \"items\": [\n    1\n  ]", vec![(1, 4)]),
             (
                 "[ {\n  \"a\": 1\n}, {\n  \"b\": 2\n}\n]",
-                vec![(0, 5), (2, 4)],
+                vec![(0, 5), (2, 5)],
             ),
             ("[1, 2, 3]", vec![]),
             ("{\n \n}", vec![]),
@@ -235,8 +286,10 @@ mod tests {
         let mut folds = EditorFoldState::default();
         assert!(folds.toggle_block(path, &buffer.snapshot(), 1));
         for (needle, replacement, expected) in [
-            ("  \"list\"", "\r\n  \"颜色\"", Some(3..4)),
-            ("2", "1,\n    2", Some(3..5)),
+            ("  \"list\"", "\r\n  \"颜色\"", Some(3..5)),
+            ("2", "1,\n    2", Some(3..6)),
+            ("]", "] // closing note", Some(3..5)),
+            (" // closing note", "", Some(3..6)),
             ("[", "null", None),
         ] {
             let snap = buffer.snapshot();
@@ -257,5 +310,93 @@ mod tests {
                 expected.as_slice()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod bracket_tests {
+    use super::*;
+    use crate::document::{DocumentBuffer, EditTransaction, TextEdit};
+
+    #[test]
+    fn bracket_queries_agree_on_empty_inline_pairs_and_ignore_literal_brackets() {
+        let source = r#"{"文":"[\"}]", "v":[{},[]]}"#;
+        let snapshot = DocumentSnapshot::from_utf8(source.as_bytes().into()).unwrap();
+        let tree = JsonFoldTree::parse(&snapshot, None);
+        let syntax = tree.brackets().unwrap();
+        let last = snapshot.len_bytes();
+        let tokens = syntax.in_range(ByteRange::new(0, last));
+        let visible: Vec<_> = tokens
+            .iter()
+            .map(|(r, d)| (&source[r.as_usize()], *d))
+            .collect();
+        assert_eq!(
+            visible,
+            [
+                ("{", 0),
+                ("[", 1),
+                ("{", 2),
+                ("}", 2),
+                ("[", 2),
+                ("]", 2),
+                ("]", 1),
+                ("}", 0)
+            ]
+        );
+        for (token, depth) in &tokens {
+            let pair = syntax.pair_at(token.start).unwrap();
+            for end in pair {
+                assert!(tokens.contains(&(end, *depth)));
+            }
+            assert_eq!(syntax.in_range(*token), [(*token, *depth)]);
+        }
+        assert!(
+            syntax
+                .pair_at(ByteOffset(source.find('[').unwrap() as u64))
+                .is_none()
+        );
+        assert!(syntax.pair_at(ByteOffset(last)).is_none());
+    }
+
+    #[test]
+    fn incomplete_brackets_do_not_get_synthetic_or_neighboring_partners() {
+        let source = "[{}\n]\n";
+        let snapshot = DocumentSnapshot::from_utf8(source.as_bytes().into()).unwrap();
+        let tree = JsonFoldTree::parse_range(&snapshot, ByteRange::new(0, 3), None);
+        let syntax = tree.brackets().unwrap();
+        assert!(syntax.pair_at(ByteOffset(0)).is_none());
+        assert!(syntax.pair_at(ByteOffset(4)).is_none());
+        assert_eq!(
+            syntax.pair_at(ByteOffset(2)),
+            Some([ByteRange::new(1, 2), ByteRange::new(2, 3)])
+        );
+    }
+
+    #[test]
+    fn bracket_depth_near_end_of_large_array_tracks_enclosing_edits() {
+        let source = format!("[\n{}{{}}\n]", "[],\n".repeat(25_000));
+        let last = source.rfind('{').unwrap() as u64;
+        let mut buffer = DocumentBuffer::from_utf8(source.into_bytes()).unwrap();
+        let mut tree = JsonFoldTree::parse(&buffer.snapshot(), None);
+        let token = ByteRange::new(last, last + 1);
+        assert_eq!(tree.brackets().unwrap().in_range(token), [(token, 1)]);
+        // Introduce an outer container, then close it in a separate edit.
+        for (pos, text) in [(0, "["), (buffer.snapshot().len_bytes() + 1, "]")] {
+            let snap = buffer.snapshot();
+            let delta = buffer
+                .commit(EditTransaction::new(
+                    snap.revision(),
+                    vec![TextEdit::new(ByteRange::new(pos, pos), text)],
+                ))
+                .unwrap();
+            tree.update(&delta, &buffer.snapshot());
+        }
+        let shifted = ByteRange::new(last + 1, last + 2);
+        let syntax = tree.brackets().unwrap();
+        assert_eq!(syntax.in_range(shifted), [(shifted, 2)]);
+        assert_eq!(
+            syntax.pair_at(shifted.start).unwrap()[1],
+            ByteRange::new(last + 2, last + 3)
+        );
     }
 }
