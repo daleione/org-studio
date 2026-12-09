@@ -35,6 +35,7 @@ pub(crate) enum Icon {
     ArrowUp,
     ArrowDown,
     Check,
+    Run,
 }
 
 impl Icon {
@@ -61,6 +62,7 @@ impl Icon {
             Self::ArrowUp => "arrow.up",
             Self::ArrowDown => "arrow.down",
             Self::Check => "checkmark",
+            Self::Run => "play.circle",
         }
     }
 
@@ -112,12 +114,20 @@ fn cached_image(key: ImageKey, render: impl FnOnce() -> Arc<RenderImage>) -> Arc
     })
 }
 
-pub(crate) fn icon(symbol: Icon, size: Pixels, color: u32, window: &Window) -> AnyElement {
+pub(crate) fn icon_image(
+    symbol: Icon,
+    size: Pixels,
+    color: u32,
+    window: &Window,
+) -> Arc<RenderImage> {
     let raster_size = raster_size(size, window);
-    let image = cached_image(ImageKey::System(symbol, raster_size, color), || {
+    cached_image(ImageKey::System(symbol, raster_size, color), || {
         render_symbol(symbol, raster_size, color)
-    });
-    img(image)
+    })
+}
+
+pub(crate) fn icon(symbol: Icon, size: Pixels, color: u32, window: &Window) -> AnyElement {
+    img(icon_image(symbol, size, color, window))
         .size(size)
         .object_fit(ObjectFit::Contain)
         .into_any_element()

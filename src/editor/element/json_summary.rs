@@ -96,7 +96,7 @@ fn item_badge(
     height: Pixels,
     version: (crate::document::DocumentId, crate::document::Revision),
 ) -> impl IntoElement + use<> {
-    let fill = rgb(0x18533f);
+    let fill = rgb(current_theme().fold_accent);
     let diameter = height * 0.70;
     let label: SharedString = entry.label.clone().into();
     let editor = host.downgrade();

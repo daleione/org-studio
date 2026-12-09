@@ -730,3 +730,129 @@ fn embedded_json_never_pairs_delimiters_across_code_blocks(cx: &mut gpui::TestAp
         });
     }
 }
+
+#[gpui::test]
+fn gutter_disclosure_reverses_in_place_with_its_folded_body(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::editor::init);
+    let session = cx.new(|_| {
+        DocumentSession::from_utf8("nested.json".into(), b"[\n  [\n    1\n  ]\n]".to_vec()).unwrap()
+    });
+    let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+    view.run_until_parked();
+    let center = editor.read_with(view, |e, _| e.hit_rows[1].fold_disclosure.unwrap().center());
+    view.simulate_click(center, Modifiers::default());
+    for (progress, opening) in [(0.3, false), (0.5, true)] {
+        let (openness, y) = editor.update(view, |e, cx| {
+            e.fold_animation.as_mut().unwrap().progress = progress;
+            cx.notify();
+            (e.disclosure_openness(1), e.fold_frame().line_start_y(3))
+        });
+        assert!(openness > 0. && openness < 1.);
+        view.simulate_click(center, Modifiers::default());
+        editor.read_with(view, |e, _| {
+            let a = e.fold_animation.as_ref().unwrap();
+            assert_eq!(e.has_fold_marker(1), opening);
+            assert!((openness - a.visible_fraction()).abs() < 1e-6);
+            assert!((openness - e.disclosure_openness(1)).abs() < 1e-6);
+            assert!((y - e.fold_frame().line_start_y(3)).abs() < 1e-4);
+            assert_eq!(e.hit_rows[1].fold_disclosure.unwrap().center(), center);
+            assert_eq!(e.disclosure_openness(0), 1.);
+        });
+    }
+    editor.update(view, |e, _| {
+        e.finish_fold_animation();
+        assert_eq!(e.disclosure_openness(1), 0.);
+    });
+    view.update(|_, cx| cx.set_reduce_motion(true));
+    view.simulate_click(center, Modifiers::default());
+    editor.read_with(view, |e, _| {
+        assert!(e.fold_animation.is_none());
+        assert_eq!(e.disclosure_openness(1), 1.);
+        assert!(!e.display_map.is_hidden(2));
+    });
+}
+
+#[gpui::test]
+fn folded_child_keeps_its_disclosure_and_summary_during_parent_motion(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(crate::editor::init);
+    let source = "[\n  [\n    {}, {}\n  ]\n]";
+    let session =
+        cx.new(|_| DocumentSession::from_utf8("groups.json".into(), source.into()).unwrap());
+    let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+    view.run_until_parked();
+    let center = |line: usize, view: &mut gpui::VisualTestContext| {
+        editor.read_with(view, |e, _| {
+            e.hit_rows[line].fold_disclosure.unwrap().center()
+        })
+    };
+    let parent = center(0, view);
+    let child = center(1, view);
+    view.simulate_click(child, Modifiers::default());
+    editor.update(view, |e, cx| {
+        e.finish_fold_animation();
+        cx.notify();
+    });
+    view.run_until_parked();
+    for _ in 0..2 {
+        view.simulate_click(parent, Modifiers::default());
+        editor.update(view, |e, _| {
+            let a = e.fold_animation.as_mut().unwrap();
+            a.progress = 0.3;
+            assert_eq!(a.transitioning_marker_dots(1), None);
+            assert_eq!(e.disclosure_openness(1), 0.);
+            assert!(e.has_fold_marker(1));
+            assert!(e.disclosure_openness(0) > 0. && e.disclosure_openness(0) < 1.);
+        });
+        editor.update(view, |e, cx| {
+            e.finish_fold_animation();
+            cx.notify();
+        });
+        view.run_until_parked();
+    }
+    assert!(view.debug_bounds("json-fold-item-1-0").is_some());
+}
+
+#[gpui::test]
+fn selecting_a_json_item_during_collapse_reverses_from_its_current_height(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(crate::editor::init);
+    let source = "[\n  {},\n  {\n    \"size\": 2\n  }\n]";
+    let session =
+        cx.new(|_| DocumentSession::from_utf8("items.json".into(), source.into()).unwrap());
+    let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+    view.run_until_parked();
+    let child = editor.read_with(view, |e, _| e.hit_rows[2].fold_disclosure.unwrap().center());
+    view.simulate_click(child, Modifiers::default());
+    editor.update(view, |e, cx| {
+        e.finish_fold_animation();
+        cx.notify();
+    });
+    view.run_until_parked();
+    view.simulate_keystrokes("tab");
+    let before = editor.update(view, |e, _| {
+        e.fold_animation.as_mut().unwrap().progress = 0.25;
+        e.disclosure_openness(0)
+    });
+    let badge = view.debug_bounds("json-fold-item-0-1").unwrap();
+    view.simulate_click(badge.center(), Modifiers::default());
+    editor.read_with(view, |e, _| {
+        assert!((e.disclosure_openness(0) - before).abs() < 1e-6);
+        assert!(!e.has_fold_marker(0));
+        assert_eq!(e.selection.head().0, source.rfind('{').unwrap() as u64);
+    });
+    // Finish the reversal, then let the selected object's own expansion run.
+    for _ in 0..2 {
+        view.update(|window, cx| window.simulate_next_frame(cx));
+        view.executor().advance_clock(FOLD_MOTION.duration());
+        view.update(|window, cx| window.simulate_next_frame(cx));
+        view.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    editor.read_with(view, |e, _| {
+        assert!(e.fold_animation.is_none());
+        assert!(!e.display_map.is_hidden(3));
+        assert_eq!(e.disclosure_openness(2), 1.);
+    });
+}

@@ -549,12 +549,20 @@ struct FoldScrollAnchor {
     viewport_y: f32,
 }
 
+struct FoldItemReveal {
+    offset: ByteOffset,
+    target: Arc<folding::EditorFoldProjection>,
+}
+
 struct EditorFoldAnimation {
-    revision: u64,
     blocks: fold_frame::FoldBlocks,
     changing_markers: HashSet<u64>,
-    reveal_item: Option<ByteOffset>,
+    reveal_item: Option<FoldItemReveal>,
+    source: Arc<folding::EditorFoldProjection>,
     target: Arc<folding::EditorFoldProjection>,
+    // Remaining distances at the start of this leg, in eased layout and linear marker space.
+    travel: f32,
+    marker_travel: f32,
     direction: FoldDirection,
     anchor: FoldScrollAnchor,
     started_at: Option<Instant>,
@@ -562,21 +570,42 @@ struct EditorFoldAnimation {
 }
 
 impl EditorFoldAnimation {
+    fn remaining(&self) -> f32 {
+        self.travel * (1. - crate::motion::FOLD_MOTION.ease(self.progress))
+    }
+
     fn visible_fraction(&self) -> f32 {
-        self.direction.visible_fraction(self.progress)
+        let remaining = self.remaining();
+        match self.direction {
+            FoldDirection::Collapse => remaining,
+            FoldDirection::Expand => 1. - remaining,
+        }
+    }
+
+    fn reverse(&mut self, now: Instant) {
+        self.travel = 1. - self.remaining();
+        self.marker_travel = 1. - self.marker_travel * (1. - self.progress);
+        self.direction = match self.direction {
+            FoldDirection::Collapse => FoldDirection::Expand,
+            FoldDirection::Expand => FoldDirection::Collapse,
+        };
+        std::mem::swap(&mut self.source, &mut self.target);
+        self.progress = 0.;
+        self.started_at = Some(now);
+        self.reveal_item = None;
     }
 
     /// Only the markers that differ between the two outlines participate.
     /// A dot changes visibility at a discrete step of the linear animation clock.
     fn transitioning_marker_dots(&self, line: u64) -> Option<usize> {
         self.changing_markers.contains(&line).then(|| {
-            let count = folding::FOLD_MARKER.len();
-            let steps = (self.progress * count as f32).round() as usize;
-            if self.target.marker_lines.contains(&line) {
-                steps
+            let remaining = self.marker_travel * (1. - self.progress);
+            let visible = if self.target.marker_lines.contains(&line) {
+                1. - remaining
             } else {
-                count - steps
-            }
+                remaining
+            };
+            (visible * folding::FOLD_MARKER.len() as f32).round() as usize
         })
     }
 
@@ -1971,7 +2000,9 @@ mod tests {
     #[test]
     fn local_fold_animation_eases_between_expanded_and_collapsed_scales() {
         let mut animation = EditorFoldAnimation {
-            revision: 1,
+            source: Arc::default(),
+            travel: 1.,
+            marker_travel: 1.,
             blocks: fold_frame::FoldBlocks::new(std::iter::once(1..3).collect()),
             changing_markers: HashSet::from([0]),
             reveal_item: None,

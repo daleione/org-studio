@@ -165,6 +165,42 @@ fn is_dark_appearance(appearance: WindowAppearance) -> bool {
     )
 }
 
+#[cfg(target_os = "macos")]
+fn follow_system_motion_preference(cx: &mut App) {
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification};
+
+    let workspace = NSWorkspace::sharedWorkspace();
+    let center = workspace.notificationCenter();
+    let (changes, receiver) = async_channel::bounded(1);
+    let on_change = block2::RcBlock::new(move |_| {
+        let _ = changes.try_send(());
+    });
+    // The callback may run on the posting thread. Only the channel sender crosses threads.
+    let observer = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+            None,
+            None,
+            &on_change,
+        )
+    };
+    cx.set_reduce_motion(workspace.accessibilityDisplayShouldReduceMotion());
+    cx.spawn(async move |cx| {
+        while receiver.recv().await.is_ok() {
+            cx.update(|cx| {
+                cx.set_reduce_motion(workspace.accessibilityDisplayShouldReduceMotion())
+            });
+        }
+    })
+    .detach();
+    cx.on_app_quit(move |_| {
+        // This token was registered with the same notification center above.
+        unsafe { center.removeObserver(observer.as_ref()) };
+        std::future::ready(())
+    })
+    .detach();
+}
+
 fn paths_from_urls(urls: Vec<String>) -> Vec<PathBuf> {
     urls.into_iter()
         .filter_map(|url| url::Url::parse(&url).ok())
@@ -190,6 +226,8 @@ fn main() {
     });
 
     application.run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        follow_system_motion_preference(cx);
         cx.on_app_quit(|_| org_studio::settings::flush_file_tree_state())
             .detach();
         // Restore the persisted theme mode (Auto/Light/Dark). Auto hands the

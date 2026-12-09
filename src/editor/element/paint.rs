@@ -83,19 +83,13 @@ pub(super) fn paint_frame(
                 {
                     window.set_cursor_style(CursorStyle::PointingHand, hitbox);
                     let center = point(hit.center().x, row.hit.origin_y + row.hit.line_height / 2.);
-                    let mut arrow = gpui::PathBuilder::stroke(px(1.4));
-                    let points = if row.folded {
-                        [(-2., -4.), (2., 0.), (-2., 4.)]
+                    let openness = host.read(cx).disclosure_openness(row.hit.line.0);
+                    let color = if active_gutter {
+                        theme.fold_accent
                     } else {
-                        [(-4., -2.), (0., 2.), (4., -2.)]
+                        theme.line_number
                     };
-                    let [a, b, c] = points.map(|(x, y)| center + point(px(x), px(y)));
-                    arrow.move_to(a);
-                    arrow.line_to(b);
-                    arrow.line_to(c);
-                    if let Ok(path) = arrow.build() {
-                        crate::document_preview::path(window, path, gpui::rgb(theme.line_number));
-                    }
+                    paint_fold_disclosure(window, center, openness, color);
                 }
                 if row.visual_rows > 1 {
                     paint_continuation_markers(
@@ -411,20 +405,14 @@ impl PaintedCaret {
 }
 
 fn paint_run_button(button: &SourceRunButtonPaint, window: &mut Window, cx: &mut App) {
-    let hovered = button.hitbox.is_hovered(window);
-    if hovered {
+    let edge = button.bounds.size.width.min(button.bounds.size.height);
+    if button.hitbox.is_hovered(window) {
         window.set_cursor_style(CursorStyle::PointingHand, &button.hitbox);
-        let radius = px(5.0);
         crate::document_preview::quad(
             window,
             quad(
-                button.bounds,
-                Corners {
-                    top_left: radius,
-                    top_right: radius,
-                    bottom_right: radius,
-                    bottom_left: radius,
-                },
+                Bounds::centered_at(button.bounds.center(), size(edge, edge)),
+                Corners::all(edge / 2.),
                 rgba((button.accent << 8) | 0x1f),
                 Edges::default(),
                 rgba(0),
@@ -432,19 +420,34 @@ fn paint_run_button(button: &SourceRunButtonPaint, window: &mut Window, cx: &mut
             ),
         );
     }
-    let icon_x = button.bounds.left()
-        + px(
-            ((f32::from(button.bounds.size.width) - f32::from(button.icon.width())) / 2.0).max(0.0),
+    if let Some(icon) = &button.feedback_icon {
+        let icon_x =
+            button.bounds.left() + ((button.bounds.size.width - icon.width()) / 2.).max(px(0.));
+        let _ = crate::document_preview::paint_shaped(
+            icon,
+            point(icon_x, button.bounds.top()),
+            button.bounds.size.height,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
         );
-    let _ = crate::document_preview::paint_shaped(
-        &button.icon,
-        point(icon_x, button.bounds.top()),
-        button.bounds.size.height,
-        TextAlign::Left,
-        None,
-        window,
-        cx,
-    );
+    } else {
+        use crate::components::icon::{Icon, icon_image};
+        let diameter = (edge - px(2.)).min(px(16.));
+        let bounds = Bounds::centered_at(button.bounds.center(), size(diameter, diameter));
+        let icon = icon_image(Icon::Run, diameter, button.accent, window);
+        let fitted = gpui::ObjectFit::Contain.get_bounds(bounds, icon.size(0));
+        let _ = crate::document_preview::image(
+            window,
+            bounds,
+            fitted,
+            Corners::default(),
+            icon,
+            0,
+            false,
+        );
+    }
 }
 
 /// Connect all wrapped rows to the center of their source line number.
@@ -543,4 +546,26 @@ fn resize_grip_icon(cx: &mut App) -> Option<Arc<RenderImage>> {
             .map(|loaded| loaded.image)
     })
     .clone()
+}
+
+/// Rotate the rounded pointer around its centroid in the existing gutter hit target.
+fn paint_fold_disclosure(
+    window: &mut Window,
+    center: gpui::Point<Pixels>,
+    openness: f32,
+    color: u32,
+) {
+    let (sin, cos) = (openness * std::f32::consts::FRAC_PI_2).sin_cos();
+    let at = |x: f32, y: f32| center + point(px(x * cos - y * sin), px(x * sin + y * cos));
+    let mut arrow = gpui::PathBuilder::fill();
+    arrow.move_to(at(-2.6, -3.4));
+    arrow.curve_to(at(-1.6, -4.), at(-2.6, -4.55));
+    arrow.line_to(at(4.2, -0.7));
+    arrow.curve_to(at(4.2, 0.7), at(5.4, 0.));
+    arrow.line_to(at(-1.6, 4.));
+    arrow.curve_to(at(-2.6, 3.4), at(-2.6, 4.55));
+    arrow.close();
+    if let Ok(path) = arrow.build() {
+        crate::document_preview::path(window, path, gpui::rgb(color));
+    }
 }

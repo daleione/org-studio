@@ -90,8 +90,8 @@ tracing = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAppearance", "NSColor", "NSColorSpace", "NSFontDescriptor", "NSImage", "NSImageRep", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSString", "NSGeometry", "NSURL"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibility", "NSAppearance", "NSColor", "NSColorSpace", "NSFontDescriptor", "NSImage", "NSImageRep", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSData", "NSString", "NSGeometry", "NSNotification", "NSOperation", "NSURL"] }
 
 [dev-dependencies]
 # Same rev as the gpui entry above: bump both together.

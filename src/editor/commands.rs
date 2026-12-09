@@ -550,7 +550,6 @@ impl SemanticEditor {
                 self.replace_selection("\t", EditOrigin::Other, cx);
             }
             super::org_commands::EditorCommandKind::Heading => {
-                self.finish_fold_animation();
                 if self.folds.toggle_heading(&path, &snapshot, context.line.0) {
                     let target = self.folds.projection(&path, &snapshot);
                     self.animate_fold_layout(target, context.line.0, window, cx);
@@ -577,7 +576,6 @@ impl SemanticEditor {
         if !self.folds.toggle_block(path, snapshot, line) {
             return false;
         }
-        self.finish_fold_animation();
         let target = self.folds.projection(path, snapshot);
         self.normalize_selection_for_fold(snapshot, &target);
         self.animate_fold_layout(target, line, window, cx);
@@ -592,7 +590,6 @@ impl SemanticEditor {
         cx: &mut Context<Self>,
     ) {
         self.finish_composition(cx);
-        self.finish_fold_animation();
         if !self.has_fold_marker(line) {
             return;
         }
@@ -601,49 +598,95 @@ impl SemanticEditor {
         };
         let snapshot = self.snapshot(cx);
         let item_line = snapshot.line_of_byte(offset);
-        let target = self.folds.projection_revealing(
+        let target = Arc::new(self.folds.projection_revealing(
             self.session.read(cx).syntax_path(),
             &snapshot,
             Some(item_line..item_line + 1),
-        );
-        self.animate_fold_layout(target, line, window, cx);
-        self.set_selection(Selection::caret(offset), cx);
-        if let Some(animation) = self.fold_animation.as_mut() {
-            animation.reveal_item = Some(offset);
+        ));
+        // Reverse the parent first. Opening the selected child can require a second
+        // layout, with row heights that differ from the parent's current animation.
+        if let Some(a) = &self.fold_animation
+            && a.anchor.line == line
+            && a.direction == FoldDirection::Collapse
+        {
+            self.animate_fold_layout(a.source.clone(), line, window, cx);
         } else {
-            self.pending_reveal_caret = true;
+            self.animate_fold_layout(target.clone(), line, window, cx);
         }
+        self.set_selection(Selection::caret(offset), cx);
+        self.reveal_fold_item(FoldItemReveal { offset, target }, line, window, cx);
         window.focus(&self.focus_handle, cx);
+    }
+
+    fn reveal_fold_item(
+        &mut self,
+        item: FoldItemReveal,
+        line: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.fold_animation.is_none() {
+            self.animate_fold_layout(item.target.clone(), line, window, cx);
+        }
+        if let Some(animation) = self.fold_animation.as_mut() {
+            animation.reveal_item = Some(item);
+        } else {
+            self.pending_reveal_caret |= item.offset == self.selection.head();
+        }
     }
 
     pub(super) fn finish_fold_animation(&mut self) {
         let Some(animation) = self.fold_animation.take() else {
             return;
         };
-        self.apply_fold_projection(animation.target, animation.anchor);
-        self.pending_reveal_caret |= animation.reveal_item == Some(self.selection.head());
+        let target = if let Some(item) = animation.reveal_item {
+            self.pending_reveal_caret |= item.offset == self.selection.head();
+            item.target
+        } else {
+            animation.target
+        };
+        self.apply_fold_projection(target, animation.anchor);
     }
 
     fn animate_fold_layout(
         &mut self,
-        target: super::folding::EditorFoldProjection,
+        target: impl Into<Arc<super::folding::EditorFoldProjection>>,
         anchor_line: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let previous = self.display_map.folds();
-        if *previous == target {
+        let target = target.into();
+        if let Some(animation) = self.fold_animation.as_mut()
+            && animation.anchor.line == anchor_line
+            && animation.source == target
+        {
+            animation.reverse(cx.background_executor().now());
+            if animation.travel == 0. || cx.reduce_motion() {
+                self.finish_fold_animation();
+                cx.notify();
+            } else {
+                self.start_fold_animation_frames(window, cx);
+            }
+            return;
+        }
+        self.finish_fold_animation();
+        let previous = self.display_map.folds().clone();
+        if previous == target {
             return;
         }
         let anchor = FoldScrollAnchor {
             line: anchor_line,
             viewport_y: self.display_map.line_start_y(anchor_line) - self.scroll_y,
         };
+        if cx.reduce_motion() {
+            self.apply_fold_projection(target, anchor);
+            cx.notify();
+            return;
+        }
         let newly_hidden =
             super::folding::subtract_ranges(&target.hidden_ranges, &previous.hidden_ranges);
         let newly_visible =
             super::folding::subtract_ranges(&previous.hidden_ranges, &target.hidden_ranges);
-        let target = Arc::new(target);
         let (changed_ranges, direction) = match (newly_hidden.is_empty(), newly_visible.is_empty())
         {
             (false, true) => (newly_hidden, FoldDirection::Collapse),
@@ -659,6 +702,8 @@ impl SemanticEditor {
             .marker_lines
             .symmetric_difference(&target.marker_lines)
             .copied()
+            // A folded child slides with its parent, keeping its own marker and summary.
+            .filter(|&line| !previous.is_hidden(line) && !target.is_hidden(line))
             .collect();
         if direction == FoldDirection::Collapse {
             self.minimap.cancel_layout_preparation();
@@ -666,10 +711,10 @@ impl SemanticEditor {
         } else {
             self.apply_fold_view(target.clone());
         }
-        self.fold_animation_revision = self.fold_animation_revision.wrapping_add(1);
-        let revision = self.fold_animation_revision;
         self.fold_animation = Some(EditorFoldAnimation {
-            revision,
+            source: previous,
+            travel: 1.,
+            marker_travel: 1.,
             blocks: super::fold_frame::FoldBlocks::new(changed_ranges),
             changing_markers,
             reveal_item: None,
@@ -680,6 +725,12 @@ impl SemanticEditor {
             progress: 0.0,
         });
         self.restore_fold_scroll(anchor);
+        self.start_fold_animation_frames(window, cx);
+    }
+
+    fn start_fold_animation_frames(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fold_animation_revision = self.fold_animation_revision.wrapping_add(1);
+        let revision = self.fold_animation_revision;
         self.schedule_fold_animation_frame(revision, window, cx);
         cx.notify();
     }
@@ -701,32 +752,40 @@ impl SemanticEditor {
         cx: &mut Context<Self>,
     ) {
         cx.on_next_frame(window, move |this, window, cx| {
+            if this.fold_animation_revision != revision {
+                return;
+            }
             let Some(animation) = this.fold_animation.as_mut() else {
                 return;
             };
-            if animation.revision != revision {
-                return;
-            }
             let now = cx.background_executor().now();
             let Some(started_at) = animation.started_at else {
                 animation.started_at = Some(now);
                 this.schedule_fold_animation_frame(revision, window, cx);
                 return;
             };
-            animation.progress = FOLD_MOTION.sample(started_at, now).progress;
+            animation.progress =
+                (FOLD_MOTION.sample(started_at, now).progress / animation.travel).min(1.);
             let complete = animation.progress >= 1.0;
             let anchor = animation.anchor;
             this.restore_fold_scroll(anchor);
             this.minimap.note_viewport_changed();
             cx.notify();
             if complete {
-                cx.on_next_frame(window, move |this, _, cx| {
-                    if this.fold_animation.as_ref().is_some_and(|animation| {
-                        animation.revision == revision && animation.progress >= 1.0
-                    }) {
-                        this.finish_fold_animation();
-                        cx.notify();
+                cx.on_next_frame(window, move |this, window, cx| {
+                    if this.fold_animation_revision != revision {
+                        return;
                     }
+                    let Some(animation) = this.fold_animation.as_mut() else {
+                        return;
+                    };
+                    let item = animation.reveal_item.take();
+                    let line = animation.anchor.line;
+                    this.finish_fold_animation();
+                    if let Some(item) = item {
+                        this.reveal_fold_item(item, line, window, cx);
+                    }
+                    cx.notify();
                 });
             } else {
                 this.schedule_fold_animation_frame(revision, window, cx);
@@ -763,7 +822,6 @@ impl SemanticEditor {
         } else if matches!(context.kind, super::org_commands::EditorCommandKind::NonOrg) {
             self.replace_selection("\t", EditOrigin::Typing, cx);
         } else {
-            self.finish_fold_animation();
             if self.folds.cycle_global(&path, &snapshot) {
                 let target = self.folds.projection(&path, &snapshot);
                 let anchor_line = self.normalize_selection_for_fold(&snapshot, &target);
@@ -1698,7 +1756,6 @@ impl SemanticEditor {
         {
             let snapshot = self.snapshot(cx);
             let path = self.session.read(cx).syntax_path().to_path_buf();
-            self.finish_fold_animation();
             self.folds.expand_at(&path, &snapshot, line);
             let target = self.folds.projection(&path, &snapshot);
             self.animate_fold_layout(target, line, window, cx);

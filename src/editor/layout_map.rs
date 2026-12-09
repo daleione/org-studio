@@ -238,7 +238,7 @@ impl EditorLayoutMap {
         metrics.scaled(scale)
     }
 
-    pub(super) fn folds(&self) -> &EditorFoldProjection {
+    pub(super) fn folds(&self) -> &Arc<EditorFoldProjection> {
         &self.folds
     }
 

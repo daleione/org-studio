@@ -121,9 +121,23 @@ impl super::SemanticEditor {
     pub(super) fn has_fold_marker(&self, line: u64) -> bool {
         self.fold_animation
             .as_ref()
+            .filter(|a| a.changing_markers.contains(&line))
             .map_or_else(|| self.display_map.folds(), |a| &a.target)
             .marker_lines
             .contains(&line)
+    }
+
+    pub(super) fn disclosure_openness(&self, line: u64) -> f32 {
+        if let Some(animation) = &self.fold_animation
+            && animation.changing_markers.contains(&line)
+        {
+            return if animation.target.marker_lines.contains(&line) {
+                animation.remaining()
+            } else {
+                1. - animation.remaining()
+            };
+        }
+        f32::from(!self.has_fold_marker(line))
     }
 
     pub(super) fn refresh_fold_view(

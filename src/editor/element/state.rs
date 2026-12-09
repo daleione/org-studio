@@ -133,7 +133,7 @@ pub(super) struct SourceRunButtonPaint {
     pub(super) bounds: Bounds<Pixels>,
     pub(super) hitbox: Hitbox,
     pub(super) accent: u32,
-    pub(super) icon: ShapedLine,
+    pub(super) feedback_icon: Option<ShapedLine>,
 }
 
 impl InlineImageResizeHandlePaint {

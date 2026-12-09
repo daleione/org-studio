@@ -150,31 +150,37 @@ pub(super) fn prepare_run_buttons(
             let feedback = feedback.filter(|feedback| feedback.source_offset == source_offset);
             let visible =
                 gutter || feedback.is_some() || body_bounds.contains(&window.mouse_position());
-            let (icon_text, accent) = match feedback.map(|feedback| feedback.phase) {
-                Some(crate::editor::SourceRunPhase::Running) => {
-                    window.request_animation_frame();
-                    let frames = ["◐", "◓", "◑", "◒"];
-                    let frame = feedback
-                        .map(|feedback| {
-                            (feedback.started_at.elapsed().as_millis() / 90) as usize % frames.len()
-                        })
-                        .unwrap_or(0);
-                    (frames[frame], theme.meta)
-                }
-                Some(crate::editor::SourceRunPhase::Success) => ("✓", theme.success),
-                Some(crate::editor::SourceRunPhase::Failure) => ("!", theme.error),
-                None => ("▶", theme.meta),
-            };
-            let icon: gpui::SharedString = icon_text.into();
-            let run = TextRun {
-                len: icon.len(),
-                font: style.font(),
-                color: rgba((accent << 8) | 0xd0).into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let font_size = style.font_size.to_pixels(window.rem_size());
+            let (feedback_icon, accent) = feedback.map_or((None, theme.meta), |feedback| {
+                use crate::editor::SourceRunPhase;
+                let (glyph, accent) = match feedback.phase {
+                    SourceRunPhase::Running => {
+                        window.request_animation_frame();
+                        let frames = ["◐", "◓", "◑", "◒"];
+                        let frame = (feedback.started_at.elapsed().as_millis() / 90) as usize
+                            % frames.len();
+                        (frames[frame], theme.meta)
+                    }
+                    SourceRunPhase::Success => ("✓", theme.success),
+                    SourceRunPhase::Failure => ("!", theme.error),
+                };
+                let icon: gpui::SharedString = glyph.into();
+                let run = TextRun {
+                    len: icon.len(),
+                    font: style.font(),
+                    color: rgba((accent << 8) | 0xd0).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let font_size = style.font_size.to_pixels(window.rem_size());
+                let shaped = window.text_system().shape_line(
+                    icon,
+                    px((f32::from(font_size) * SOURCE_RUN_ICON_FONT_SCALE).min(button_width)),
+                    &[run],
+                    None,
+                );
+                (Some(shaped), accent)
+            });
             Some(SourceRunButtonPaint {
                 gutter,
                 hit: crate::editor::SourceRunButtonHit {
@@ -192,12 +198,7 @@ pub(super) fn prepare_run_buttons(
                 bounds,
                 hitbox: window.insert_hitbox(interaction_bounds, HitboxBehavior::Normal),
                 accent,
-                icon: window.text_system().shape_line(
-                    icon,
-                    px((f32::from(font_size) * SOURCE_RUN_ICON_FONT_SCALE).min(button_width)),
-                    &[run],
-                    None,
-                ),
+                feedback_icon,
             })
         })
         .collect()
