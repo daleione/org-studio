@@ -1,8 +1,7 @@
 //! Column measurements shared by source formatting, resizing and editor layout.
 use super::{MIN_RESIZED_COLUMN_WIDTH, ParsedRow, aligned_row, table_rows_at};
 use crate::document::{
-    ByteOffset, ByteRange, DocumentFormat, DocumentSnapshot, LineIndex, TextSnapshot,
-    table as source_table,
+    ByteRange, DocumentFormat, DocumentSnapshot, LineIndex, TextSnapshot, table as source_table,
 };
 use std::hash::{Hash, Hasher};
 
@@ -14,13 +13,21 @@ pub(in crate::editor) enum TableStructure {
     Grid,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::editor) enum TableRowKind {
+    Header,
+    Separator,
+    Body { follows_body: bool },
+}
+
 pub(in crate::editor) struct TableColumns {
     pub(in crate::editor) format: DocumentFormat,
     pub(in crate::editor) widths: Vec<usize>,
     pub(in crate::editor) minimum_widths: Vec<usize>,
     pub(in crate::editor) source_widths: Option<Vec<usize>>,
     pub(in crate::editor) aligned: bool,
-    header_end: Option<ByteOffset>,
+    first_line: LineIndex,
+    row_kinds: Box<[TableRowKind]>,
     pub(in crate::editor) structure: TableStructure,
     pub(in crate::editor) expected_columns: usize,
     pub(in crate::editor) source_range: ByteRange,
@@ -28,9 +35,8 @@ pub(in crate::editor) struct TableColumns {
 }
 
 impl TableColumns {
-    pub(in crate::editor) fn is_header(&self, start: ByteOffset) -> bool {
-        self.header_end
-            .is_some_and(|end| self.source_range.start <= start && start < end)
+    pub(in crate::editor) fn row_kind(&self, line: LineIndex) -> TableRowKind {
+        self.row_kinds[(line.0 - self.first_line.0) as usize]
     }
 }
 
@@ -128,6 +134,26 @@ pub(in crate::editor) fn table_columns(
     };
     let mut fingerprint = std::hash::DefaultHasher::new();
     source_rows.hash(&mut fingerprint);
+    let header_end = rows
+        .iter()
+        .position(|row| row.separator)
+        .filter(|&index| format == DocumentFormat::Org || index == 1)
+        .unwrap_or(0);
+    let row_kinds = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            if row.separator {
+                TableRowKind::Separator
+            } else if index < header_end {
+                TableRowKind::Header
+            } else {
+                TableRowKind::Body {
+                    follows_body: index > header_end && !rows[index - 1].separator,
+                }
+            }
+        })
+        .collect();
     Some(TableColumns {
         format,
         widths,
@@ -136,16 +162,8 @@ pub(in crate::editor) fn table_columns(
         aligned,
         expected_columns,
         structure,
-        header_end: rows
-            .iter()
-            .position(|row| row.separator)
-            .filter(|&index| format == DocumentFormat::Org || index == 1)
-            .and_then(|index| {
-                snapshot
-                    .line_content_range(LineIndex(start + index as u64))
-                    .ok()
-            })
-            .map(|range| range.start),
+        first_line: LineIndex(start),
+        row_kinds,
         source_range,
         source_fingerprint: fingerprint.finish(),
     })

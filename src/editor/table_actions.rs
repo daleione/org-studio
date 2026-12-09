@@ -101,7 +101,8 @@ impl SemanticEditor {
         let parsed = source_table::parse_line(&text, format);
         let header = self
             .table_columns(&snapshot, row.line, format)?
-            .is_header(range.start);
+            .row_kind(row.line)
+            == super::org_commands::TableRowKind::Header;
         let mut delimiters = row
             .table_layout
             .as_ref()

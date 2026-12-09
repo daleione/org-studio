@@ -1,5 +1,6 @@
 //! Decides which source lines this frame paints, and shapes each of them into
 //! a paint row plus its background quads, link hits and caret.
+use crate::editor::org_commands::TableRowKind;
 use std::collections::HashMap;
 
 use gpui::TextStyle;
@@ -136,7 +137,7 @@ impl RowShaping<'_> {
                 self.editor.table_style,
                 columns,
                 source_content_range,
-                &display.text,
+                line,
             )
         });
         let font = if is_table {
@@ -197,7 +198,7 @@ impl RowShaping<'_> {
                 line_style,
                 &display,
                 content_range.start,
-                ruled.is_some_and(|row| !row.header && !row.separator),
+                ruled.is_some_and(|row| matches!(row.kind, TableRowKind::Body { .. })),
             );
             let caret = anchor
                 .filter(|offset| {
@@ -770,6 +771,15 @@ impl RowShaping<'_> {
                     .for_each(drop);
             }
         }
+        let background = editor_row_background(
+            line_style.id,
+            anchor.is_some(),
+            Bounds::new(
+                point(row_text_origin_x, visible_top),
+                size(px(row_background_width), visible_bottom - visible_top),
+            ),
+            self.theme,
+        );
         self.rows.push(PaintRow {
             json_fold,
             preview_runs: runs,
@@ -787,15 +797,7 @@ impl RowShaping<'_> {
             active: anchor.is_some(),
             selected: selected_gutter,
             folded,
-            background: editor_row_background(
-                line_style.id,
-                anchor.is_some(),
-                Bounds::new(
-                    point(row_text_origin_x, visible_top),
-                    size(px(row_background_width), visible_bottom - visible_top),
-                ),
-                self.theme,
-            ),
+            background,
             animation_clip_y,
             inline_image,
         });

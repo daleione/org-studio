@@ -8,7 +8,7 @@ mod formula;
 mod typing;
 pub(super) use batch::resize_table;
 pub(crate) use batch::{TableAlignmentPlan, plan_table_alignment};
-pub(super) use columns::{TableColumns, TableStructure, table_columns};
+pub(super) use columns::{TableColumns, TableRowKind, TableStructure, table_columns};
 use columns::{formatting_widths, minimum_table_widths, source_rows_aligned, table_widths};
 pub(super) use edit::EditableTable;
 pub(super) use formula::recalculate as recalculate_table;

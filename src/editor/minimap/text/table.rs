@@ -1,4 +1,5 @@
 //! Project shaped editor table geometry into a bounded minimap raster.
+use crate::editor::org_commands::TableRowKind;
 use std::{ops::Range, sync::Arc};
 
 use super::RasterCanvas;
@@ -14,6 +15,7 @@ pub(in crate::editor) struct RasterTable {
     pub(in crate::editor) top_units: f32,
     pub(in crate::editor) height: f32,
     pub(in crate::editor) accent: u32,
+    pub(in crate::editor) foreground: u32,
 }
 
 impl RasterTable {
@@ -33,7 +35,8 @@ impl RasterTable {
                 origin,
                 px(0.)..px(self.height),
                 px(self.metrics.line_height),
-                |bounds, opacity| {
+                |bounds, ink| {
+                    let (color, opacity) = ink.resolve(self.accent, self.foreground);
                     // Hairlines retain at least one physical pixel at every minimap density.
                     let x0 = x(bounds.left());
                     // A subpixel bottom border belongs inside the last row, even at EOF.
@@ -49,16 +52,16 @@ impl RasterTable {
                             (x1 - x0) as u32,
                             (y1 - y0) as u32,
                             Color::rgba(
-                                (self.accent >> 16) as u8,
-                                (self.accent >> 8) as u8,
-                                self.accent as u8,
+                                (color >> 16) as u8,
+                                (color >> 8) as u8,
+                                color as u8,
                                 (opacity * 255.).round() as u8,
                             ),
                         );
                     }
                 },
             );
-            if row.separator {
+            if row.kind == TableRowKind::Separator {
                 return;
             }
         }

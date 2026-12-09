@@ -1,4 +1,5 @@
 //! Shape table rows for both the minimap's height index and its raster tiles.
+use crate::editor::org_commands::TableRowKind;
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -64,12 +65,7 @@ impl MinimapTableShaper<'_> {
             );
             (columns, measured)
         };
-        let ruled = RuledTableRow::for_line(
-            self.style,
-            &columns,
-            source.source_range,
-            &source.display.text,
-        );
+        let ruled = RuledTableRow::for_line(self.style, &columns, source.source_range, line);
         let reveal = presentation::local_reveals(
             &source.display,
             source.visible_range,
@@ -79,7 +75,7 @@ impl MinimapTableShaper<'_> {
             self.path,
             &source.display.text,
             style,
-            ruled.is_some_and(|row| !row.header && !row.separator),
+            ruled.is_some_and(|row| matches!(row.kind, TableRowKind::Body { .. })),
         );
         let mut presentation = presentation::present_row(
             self.path,

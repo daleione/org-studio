@@ -3,7 +3,11 @@ use std::{ops::Range, sync::Arc};
 
 use gpui::{Bounds, Pixels, Point, TextRun, WrappedLine, point, px};
 
-use super::{DisplayTextPosition, org_commands::TableColumns, position_in_wrapped_line, syntax};
+use super::{
+    DisplayTextPosition,
+    org_commands::{TableColumns, TableRowKind},
+    position_in_wrapped_line, syntax,
+};
 use crate::document::TextProjection;
 use crate::document::{Bias, DocumentFormat};
 use crate::org_semantic::display::{InlineDisplayContext, OrgDisplayOptions, project_inline};
@@ -11,12 +15,26 @@ use crate::org_semantic::display::{InlineDisplayContext, OrgDisplayOptions, proj
 mod metrics;
 pub(super) use metrics::{TableColumnMetrics, TableGeometryCache};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum TableRuleInk {
+    Accent(f32),
+    BodyDivider,
+}
+
+impl TableRuleInk {
+    pub(super) fn resolve(self, accent: u32, foreground: u32) -> (u32, f32) {
+        match self {
+            Self::Accent(opacity) => (accent, opacity),
+            Self::BodyDivider => (foreground, 0.14),
+        }
+    }
+}
+
 /// Edges belong to document rows, including when just the middle of a table is visible.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RuledTableRow {
     pub(super) first: bool,
-    pub(super) header: bool,
-    pub(super) separator: bool,
+    pub(super) kind: TableRowKind,
     pub(super) last: bool,
 }
 
@@ -30,11 +48,9 @@ impl RuledTableRow {
         origin: Point<Pixels>,
         extent: Range<Pixels>,
         line_height: Pixels,
-        mut emit: impl FnMut(Bounds<Pixels>, f32),
+        mut emit: impl FnMut(Bounds<Pixels>, TableRuleInk),
     ) {
-        let mut centers = table
-            .delimiters()
-            .map(|pipe| origin.x + pipe.x + pipe.width / 2.);
+        let mut centers = table.rule_centers(origin.x);
         let (Some(left), Some(right)) = (centers.next(), centers.next_back()) else {
             return;
         };
@@ -42,26 +58,46 @@ impl RuledTableRow {
         let height = extent.end - top;
         let edge = px(Self::EDGE);
         let divider = px(Self::DIVIDER);
-        let mut line = |x, y, width, height, opacity| {
-            emit(Bounds::new(point(x, y), gpui::size(width, height)), opacity);
+        let mut line = |x, y, width, height, ink| {
+            emit(Bounds::new(point(x, y), gpui::size(width, height)), ink);
         };
         for x in centers {
-            line(x - px(0.5), top, px(1.), height, 0.26);
+            line(x - px(0.5), top, px(1.), height, TableRuleInk::Accent(0.26));
         }
         if self.first {
-            line(left, top, right - left, edge, 0.68);
+            line(left, top, right - left, edge, TableRuleInk::Accent(0.68));
         }
-        if self.separator {
+        if self.kind == TableRowKind::Separator {
             line(
                 left,
                 origin.y + (line_height - divider) / 2.,
                 right - left,
                 divider,
-                0.40,
+                TableRuleInk::Accent(0.40),
             );
         }
+        if matches!(self.kind, TableRowKind::Body { follows_body: true }) {
+            // Anchor the divider to the content row, even when a fold clips its top.
+            let start = origin.y.max(top);
+            let end = (origin.y + divider).min(extent.end);
+            if start < end {
+                line(
+                    left,
+                    start,
+                    right - left,
+                    end - start,
+                    TableRuleInk::BodyDivider,
+                );
+            }
+        }
         if self.last {
-            line(left, extent.end - edge, right - left, edge, 0.68);
+            line(
+                left,
+                extent.end - edge,
+                right - left,
+                edge,
+                TableRuleInk::Accent(0.68),
+            );
         }
     }
 
@@ -74,7 +110,7 @@ impl RuledTableRow {
         if self.last {
             metrics.after += Self::EDGE + gap;
         }
-        if self.separator {
+        if self.kind == TableRowKind::Separator {
             metrics.line_height = gap * 2. + Self::DIVIDER;
         }
     }
@@ -83,12 +119,11 @@ impl RuledTableRow {
         style: crate::settings::EditorTableStyle,
         columns: &TableColumns,
         range: crate::document::ByteRange,
-        text: &str,
+        line: crate::document::LineIndex,
     ) -> Option<Self> {
         (style == crate::settings::EditorTableStyle::Ruled).then(|| Self {
             first: range.start == columns.source_range.start,
-            header: columns.is_header(range.start),
-            separator: crate::document::table::is_separator(text),
+            kind: columns.row_kind(line),
             last: range.end == columns.source_range.end,
         })
     }
@@ -190,6 +225,14 @@ pub(crate) struct TableVisualLayout {
 }
 
 impl TableVisualLayout {
+    pub(super) fn rule_centers(
+        &self,
+        origin_x: Pixels,
+    ) -> impl DoubleEndedIterator<Item = Pixels> + '_ {
+        self.delimiters()
+            .map(move |pipe| origin_x + pipe.x + pipe.width / 2.)
+    }
+
     pub(super) fn delimiters(&self) -> impl DoubleEndedIterator<Item = &TableVisualFragment> {
         self.fragments.iter().filter(|fragment| fragment.delimiter)
     }
@@ -211,7 +254,7 @@ impl TableVisualLayout {
 
     pub(super) fn hides_glyph_at(&self, index: usize) -> bool {
         self.ruled.is_some_and(|row| {
-            row.separator || {
+            row.kind == TableRowKind::Separator || {
                 let fragment = self.fragment_for_index(index);
                 fragment.delimiter && !self.shows_delimiter(fragment)
             }
@@ -227,7 +270,9 @@ impl TableVisualLayout {
             .iter()
             .find(|fragment| {
                 fragment.display_range.contains(&index)
-                    || (self.ruled.is_some_and(|row| !row.separator)
+                    || (self
+                        .ruled
+                        .is_some_and(|row| row.kind != TableRowKind::Separator)
                         && !fragment.delimiter
                         && fragment.display_range.end == index
                         && fragment.display_range.start > 0
@@ -312,7 +357,10 @@ impl TableVisualLayout {
         line_height: Pixels,
     ) -> usize {
         let index = self.closest_index_for_position(position, line_height);
-        if self.ruled.is_none_or(|row| row.separator) {
+        if self
+            .ruled
+            .is_none_or(|row| row.kind == TableRowKind::Separator)
+        {
             return index;
         }
         let mut pipes = self.delimiters();

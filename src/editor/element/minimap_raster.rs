@@ -335,6 +335,7 @@ pub(super) fn schedule_minimap_raster(
                         height: request.layout.line_height_px(line)
                             - request.layout.trailing_height(line),
                         accent: request.theme.accent,
+                        foreground: request.theme.foreground,
                     },
                 );
             }

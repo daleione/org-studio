@@ -1,4 +1,5 @@
 use super::*;
+use crate::editor::org_commands::TableRowKind;
 
 #[gpui::test]
 fn ruled_tables_share_column_rules_and_preserve_source_on_style_switch(
@@ -32,7 +33,12 @@ fn ruled_tables_share_column_rules_and_preserve_source_on_style_switch(
                 let table = hit.table_layout.as_ref().unwrap();
                 let row = table.ruled.unwrap();
                 assert_eq!(
-                    (row.first, row.header, row.separator, row.last),
+                    (
+                        row.first,
+                        row.kind == TableRowKind::Header,
+                        row.kind == TableRowKind::Separator,
+                        row.last
+                    ),
                     (i == 1, i == 1, i == 2, i == 4)
                 );
                 let origin = gpui::point(hit.text_origin_x, hit.origin_y);
@@ -56,7 +62,14 @@ fn ruled_tables_share_column_rules_and_preserve_source_on_style_switch(
                     assert_eq!((dividers[0].left(), dividers[0].top()), (x, y));
                 }
                 previous = Some((dividers[0].left(), dividers[0].bottom()));
-                assert_eq!(rules.len(), if i == 3 { 2 } else { 3 });
+                assert_eq!(
+                    rules.len(),
+                    match i {
+                        3 => 2,
+                        4 => 4,
+                        _ => 3,
+                    }
+                );
                 assert!(
                     (e.display_map.line_height_px(i)
                         - f32::from(hit.visible_bottom - hit.visible_top))
@@ -118,7 +131,7 @@ fn ruled_tables_share_column_rules_and_preserve_source_on_style_switch(
                 .unwrap()
                 .ruled
                 .unwrap();
-            assert!(row.first && row.last && !row.header && !row.separator);
+            assert!(row.first && row.last && matches!(row.kind, TableRowKind::Body { .. }));
         });
         for style in [EditorTableStyle::Source, EditorTableStyle::Ruled] {
             editor.update(view, |e, cx| e.set_table_style(style, cx));
@@ -533,4 +546,88 @@ fn ruled_column_widths_match_the_displayed_tab_stops(cx: &mut gpui::TestAppConte
             body(6).table_layout.as_ref().unwrap().column_widths
         );
     });
+}
+
+#[gpui::test]
+fn faint_dividers_separate_adjacent_body_rows_once_across_all_columns(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::editor::table_layout::TableRuleInk;
+
+    cx.update(crate::editor::init);
+    for (path, rule) in [("catalog.org", "|---+---|"), ("catalog.md", "|---|---|")] {
+        let text = format!(
+            "Notes\n| Kind | Description |\n{rule}\n| One | Short |\n| Two | {} |\n| Three | End |\n\n| Group | Value |\n{rule}\n| Four | New table |\n| Five | End |",
+            "wrapped text ".repeat(12)
+        );
+        let session =
+            cx.new(|_| DocumentSession::from_utf8(path.into(), text.into_bytes()).unwrap());
+        let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+        view.simulate_resize(gpui::size(px(460.), px(950.)));
+        view.run_until_parked();
+        editor.read_with(view, |editor, _| {
+            let mut divided = Vec::new();
+            for hit in editor.hit_rows.iter() {
+                let Some(table) = &hit.table_layout else {
+                    continue;
+                };
+                let origin = gpui::point(hit.text_origin_x, hit.origin_y);
+                table.ruled.unwrap().rules(
+                    table,
+                    origin,
+                    hit.visible_top..hit.visible_bottom,
+                    hit.line_height,
+                    |bounds, ink| {
+                        if ink != TableRuleInk::BodyDivider {
+                            return;
+                        }
+                        divided.push(hit.line.0);
+                        let mut edges = table.rule_centers(hit.text_origin_x);
+                        assert_eq!(
+                            (bounds.left(), bounds.right()),
+                            (edges.next().unwrap(), edges.next_back().unwrap())
+                        );
+                        assert_eq!(bounds.top(), hit.origin_y);
+                        assert_eq!(bounds.size.height, px(1.));
+                        if hit.line.0 == 4 {
+                            assert!(table.visual_rows > 1);
+                        }
+                    },
+                );
+            }
+            assert_eq!(divided, [4, 5, 10], "{path}");
+        });
+    }
+}
+
+#[test]
+fn org_explicit_rules_replace_body_dividers_and_headerless_tables_start_cleanly() {
+    use crate::document::{DocumentFormat, LineIndex};
+    use crate::editor::org_commands::table_columns;
+    let snapshot =
+        DocumentSnapshot::from_utf8(b"| Label |\n|---|\n| A |\n|---|\n| B |\n| C |".to_vec())
+            .unwrap();
+    let table = table_columns(&snapshot, 4, DocumentFormat::Org).unwrap();
+    assert_eq!(
+        table.row_kind(LineIndex(4)),
+        TableRowKind::Body {
+            follows_body: false
+        }
+    );
+    assert_eq!(
+        table.row_kind(LineIndex(5)),
+        TableRowKind::Body { follows_body: true }
+    );
+    let snapshot = DocumentSnapshot::from_utf8(b"| A |\n| B |".to_vec()).unwrap();
+    let table = table_columns(&snapshot, 1, DocumentFormat::Org).unwrap();
+    assert_eq!(
+        table.row_kind(LineIndex(0)),
+        TableRowKind::Body {
+            follows_body: false
+        }
+    );
+    assert_eq!(
+        table.row_kind(LineIndex(1)),
+        TableRowKind::Body { follows_body: true }
+    );
 }
