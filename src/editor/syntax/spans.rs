@@ -566,9 +566,22 @@ fn row_spans(
 }
 
 fn code_span_style(kind: crate::syntax_highlighting::CodeHighlightKind, source: &str) -> SpanStyle {
+    let color = code_color(kind, source);
+    SpanStyle {
+        color: Some(color),
+        font_style: matches!(kind, crate::syntax_highlighting::CodeHighlightKind::Comment)
+            .then_some(FontStyle::Italic),
+        ..SpanStyle::default()
+    }
+}
+
+pub(in crate::editor) fn code_color(
+    kind: crate::syntax_highlighting::CodeHighlightKind,
+    source: &str,
+) -> EditorColorToken {
     use crate::syntax_highlighting::CodeHighlightKind;
 
-    let color = match kind {
+    match kind {
         CodeHighlightKind::Keyword if source.starts_with('#') => EditorColorToken::Comment,
         CodeHighlightKind::Json(token) => EditorColorToken::Json(token),
         CodeHighlightKind::Attribute => EditorColorToken::Attribute,
@@ -582,11 +595,6 @@ fn code_span_style(kind: crate::syntax_highlighting::CodeHighlightKind, source: 
         CodeHighlightKind::Variable => EditorColorToken::Variable,
         CodeHighlightKind::String => EditorColorToken::String,
         CodeHighlightKind::Type => EditorColorToken::Type,
-    };
-    SpanStyle {
-        color: Some(color),
-        font_style: matches!(kind, CodeHighlightKind::Comment).then_some(FontStyle::Italic),
-        ..SpanStyle::default()
     }
 }
 

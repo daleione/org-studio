@@ -356,7 +356,7 @@ fn json_gutter_and_tab_share_nested_folds_and_search_reveal(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
-fn json_summary_badge_opens_its_item_and_preserves_other_local_folds(
+fn json_summary_entry_opens_its_item_and_preserves_other_local_folds(
     cx: &mut gpui::TestAppContext,
 ) {
     cx.update(crate::editor::init);
@@ -382,21 +382,21 @@ fn json_summary_badge_opens_its_item_and_preserves_other_local_folds(
         });
         view.run_until_parked();
     }
-    let badge = view
+    let entry = view
         .debug_bounds("json-fold-item-0-1")
         .expect("second array item");
-    view.simulate_mouse_move(badge.center(), None, Modifiers::default());
+    view.simulate_mouse_move(entry.center(), None, Modifiers::default());
     view.executor()
         .advance_clock(std::time::Duration::from_millis(550));
     view.run_until_parked();
-    assert!(view.debug_bounds("json-fold-tooltip").is_some());
+    assert!(view.debug_bounds("editor-fold-peek").is_some());
     view.simulate_mouse_down(
-        badge.center(),
+        entry.center(),
         gpui::MouseButton::Left,
         Modifiers::default(),
     );
     view.simulate_mouse_up(
-        badge.center(),
+        entry.center(),
         gpui::MouseButton::Left,
         Modifiers::default(),
     );
@@ -584,6 +584,17 @@ fn folded_array_summary_fits_one_line_when_the_window_narrows(cx: &mut gpui::Tes
     view.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
+        let badge_center = first.center().scale(window.scale_factor());
+        let fill = gpui::rgb(crate::theme::current_theme().fold_accent).into();
+        assert!(
+            window
+                .painted_quads()
+                .iter()
+                .any(|q| q.bounds.contains(&badge_center)
+                    && q.bounds.size.width == q.bounds.size.height
+                    && q.corner_radii.top_left >= q.bounds.size.width * 0.5
+                    && q.background.as_solid() == Some(fill))
+        );
         let center = gpui::point(
             close.center().x,
             close.bottom() - close.size.height * 0.13 + px(0.75),
@@ -773,16 +784,15 @@ fn embedded_json_items_use_host_offsets_and_keep_both_fold_levels_independent(
         fold(1, view);
         assert!(view.debug_bounds("json-fold-item-2-1").is_none());
         fold(1, view);
-        let badge = view.debug_bounds("json-fold-item-2-1").unwrap();
-        editor.read_with(view, |e, _| {
+        let entry = view.debug_bounds("json-fold-item-2-1").unwrap();
+        editor.read_with(view, |e, cx| {
             assert_eq!(
-                e.folds
-                    .json_item_hint(2, 1, crate::i18n::Language::English)
-                    .unwrap(),
-                "$[1]  ·  name: \"Ash\""
+                e.snapshot(cx)
+                    .copy_range(e.folds.json_summary(2).unwrap().entries[1].value),
+                "{\r\n    \"name\": \"Ash\"\r\n  }"
             )
         });
-        view.simulate_click(badge.center(), Modifiers::default());
+        view.simulate_click(entry.center(), Modifiers::default());
         settle(view);
         editor.update(view, |e, cx| {
             assert_eq!(
@@ -942,8 +952,8 @@ fn selecting_a_json_item_during_collapse_reverses_from_its_current_height(
         e.fold_animation.as_mut().unwrap().progress = 0.25;
         e.disclosure_openness(0)
     });
-    let badge = view.debug_bounds("json-fold-item-0-1").unwrap();
-    view.simulate_click(badge.center(), Modifiers::default());
+    let entry = view.debug_bounds("json-fold-item-0-1").unwrap();
+    view.simulate_click(entry.center(), Modifiers::default());
     editor.read_with(view, |e, _| {
         assert!((e.disclosure_openness(0) - before).abs() < 1e-6);
         assert!(!e.has_fold_marker(0));

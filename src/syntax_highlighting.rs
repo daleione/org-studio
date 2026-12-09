@@ -162,7 +162,10 @@ pub(crate) fn highlight_code_row(
     highlight_code(language, text)
 }
 
-fn highlight_code(language: &str, source: &str) -> Result<Vec<CodeHighlightSpan>, String> {
+pub(crate) fn highlight_code(
+    language: &str,
+    source: &str,
+) -> Result<Vec<CodeHighlightSpan>, String> {
     let normalized = language.trim().to_ascii_lowercase();
     if matches!(normalized.as_str(), "typst" | "typ") {
         let _highlight = tracing::info_span!("syntax_highlight").entered();

@@ -204,6 +204,7 @@ pub(super) fn publish_frame(
                 size(px(editor.minimap.width), bounds.size.height),
             ));
         editor.hit_rows = hits;
+        editor.publish_fold_peek_hits(std::mem::take(&mut state.peek_hits), cx);
         editor.link_hits = std::sync::Arc::from(std::mem::take(&mut state.link_hits));
         editor.source_run_buttons = source_run_button_hits;
         editor.inline_image_handles = image_resize_handles;

@@ -712,6 +712,36 @@ fn needs_full_boundary_line(prefix: &str) -> bool {
     trimmed.is_empty() || trimmed.starts_with(['#', '~', '`'])
 }
 
+/// The folded projection includes a block's closing delimiter. Reuse the editor's
+/// boundary classifier so a short excerpt of an unclosed block keeps its last line.
+pub(super) fn peek_body(
+    snapshot: &DocumentSnapshot,
+    path: &Path,
+    opener: u64,
+    hidden: Range<u64>,
+) -> Option<ByteRange> {
+    let first = snapshot.line_range(LineIndex(hidden.start)).ok()?.start;
+    let last = snapshot
+        .line_content_range(LineIndex(hidden.end.checked_sub(1)?))
+        .ok()?;
+    let header = snapshot.line_content_range(LineIndex(opener)).ok()?;
+    let language = language(path);
+    let mut context = CodeContext::default();
+    code_boundary(
+        language,
+        &classification_text(snapshot, header),
+        &mut context,
+    );
+    let end = if context.in_block
+        && code_boundary(language, &classification_text(snapshot, last), &mut context)
+    {
+        last.start
+    } else {
+        last.end
+    };
+    Some(ByteRange { start: first, end })
+}
+
 /// Locate the original body bytes with the same delimiter rules used to classify editor rows.
 pub(super) fn source_block_body(
     snapshot: &DocumentSnapshot,

@@ -1,5 +1,5 @@
 mod json;
-pub(super) use json::{InlineClose, JsonFoldSummary, SummaryEntry, SummaryKind};
+pub(super) use json::{InlineClose, JsonFoldSummary, SummaryKind};
 
 use crate::document::{
     ByteOffset, DocumentFormat, DocumentId, DocumentSnapshot, HeadingIndex, LineIndex,
@@ -68,7 +68,7 @@ pub(super) struct EditorFoldProjection {
 }
 
 impl EditorFoldProjection {
-    fn hidden_range_at(&self, line: u64) -> Option<&std::ops::Range<u64>> {
+    pub(super) fn hidden_range_at(&self, line: u64) -> Option<&std::ops::Range<u64>> {
         let next = self.hidden_ranges.partition_point(|r| r.end <= line);
         self.hidden_ranges.get(next).filter(|r| r.start <= line)
     }
@@ -327,22 +327,21 @@ impl EditorFoldState {
         self.with_json_tree(line, |tree| tree.brackets().map(f))
     }
 
+    pub(super) fn json_peek_range(
+        &self,
+        line: u64,
+        first_omitted: Option<usize>,
+    ) -> Option<crate::document::ByteRange> {
+        self.with_json_tree(line, |tree| tree.peek_range(line, first_omitted))
+    }
+
     pub(super) fn json_summary(&self, line: u64) -> Option<Arc<JsonFoldSummary>> {
         self.with_json_tree(line, |tree| tree.summary(line))
     }
 
-    pub(super) fn json_item_hint(
-        &self,
-        line: u64,
-        index: usize,
-        language: crate::i18n::Language,
-    ) -> Option<String> {
-        self.with_json_tree(line, |tree| tree.item_hint(line, index, language))
-    }
-
     pub(super) fn open_json_item(&mut self, line: u64, index: usize) -> Option<ByteOffset> {
         let (target, open) = self.with_json_tree(line, |tree| {
-            let target = tree.summary(line)?.entries.get(index)?.offset;
+            let target = tree.summary(line)?.entries.get(index)?.value.start;
             Some((
                 target,
                 tree.enclosing_containers(target)

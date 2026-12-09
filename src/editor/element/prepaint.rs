@@ -270,24 +270,57 @@ pub(super) fn build_frame(
         window,
         cx,
     );
-    let json_summaries = if rows.iter().any(|row| row.json_fold) {
+    let text_bounds = Bounds::from_corners(
+        point(bounds.left() + px(gutter_width), bounds.top()),
+        point(bounds.right() - px(minimap_visual_width), bounds.bottom()),
+    );
+    let (json_summaries, mut peek_hits) = if rows.iter().any(|row| row.json_fold) {
         super::json_summary::prepaint(
             host,
             &mut rows,
             caret.as_mut(),
             matched,
-            Bounds::from_corners(
-                point(bounds.left() + px(gutter_width), bounds.top()),
-                point(bounds.right() - px(minimap_visual_width), bounds.bottom()),
-            ),
+            text_bounds,
             window,
             cx,
         )
     } else {
-        Vec::new()
+        Default::default()
     };
+    for row in rows.iter().filter(|r| r.folded && !r.json_fold) {
+        let hit = &row.hit;
+        let start = hit.display.text.len();
+        let origin = point(hit.text_origin_x, hit.origin_y);
+        let Some(anchor) = hit.position_for_display_index(start) else {
+            continue;
+        };
+        // A soft wrap can split the synthetic ellipsis across visual rows.
+        for i in start..hit.layout.text.len() {
+            if let Some((left, right)) = hit.positions_for_display_range(i..i + 1) {
+                let bounds = Bounds::from_corners(
+                    origin + left,
+                    origin + right + point(px(0.), hit.line_height),
+                )
+                .intersect(&text_bounds);
+                if !bounds.is_empty() {
+                    let x = if left.y == anchor.y {
+                        origin.x + anchor.x
+                    } else {
+                        origin.x
+                    };
+                    peek_hits.push(crate::editor::fold_peek::PeekHit::new(
+                        hit.line.0,
+                        crate::editor::fold_peek::Content::Body,
+                        bounds,
+                        x,
+                    ));
+                }
+            }
+        }
+    }
     PrepaintState {
         json_summaries,
+        peek_hits,
         bracket_quads,
         #[cfg(feature = "benchmarks")]
         started_at,

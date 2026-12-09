@@ -4,6 +4,7 @@ mod brackets;
 mod commands;
 mod element;
 mod fold_frame;
+mod fold_peek;
 mod folding;
 mod formulas;
 mod highlight;
@@ -765,6 +766,7 @@ pub struct SemanticEditor {
     painted_caret_bounds: Option<Bounds<Pixels>>,
     hit_rows: Arc<[HitRow]>,
     link_hits: Arc<[LinkHit]>,
+    fold_peek: fold_peek::FoldPeek,
     /// Identity of the link under the pointer (`(line, display range)`), so
     /// hover state survives reordering of `link_hits` between frames.
     hovered_link: Option<(LineIndex, Range<usize>)>,
@@ -976,6 +978,7 @@ impl SemanticEditor {
                     | DocumentEvent::Reloaded { .. }
                     | DocumentEvent::PathChanged { .. }
             ) {
+                this.fold_peek = Default::default();
                 this.fold_animation = None;
                 this.minimap.cancel_layout_preparation();
                 this.hovered_link = None;
@@ -1318,6 +1321,7 @@ impl SemanticEditor {
             painted_caret_bounds: None,
             hit_rows: Arc::from([]),
             link_hits: Arc::from([]),
+            fold_peek: Default::default(),
             hovered_link: None,
             todo: todo::TodoInteraction::default(),
             timestamp: timestamp::TimestampInteraction::default(),

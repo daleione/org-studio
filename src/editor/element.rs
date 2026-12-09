@@ -148,6 +148,7 @@ pub struct PrepaintState {
     rows: Vec<PaintRow>,
     plots: Vec<gpui::AnyElement>,
     json_summaries: Vec<json_summary::SummaryRow>,
+    peek_hits: Vec<super::fold_peek::PeekHit>,
     plot_output_errors: Vec<gpui::AnyElement>,
     block_backgrounds: Vec<PaintQuad>,
     tag_pills: Vec<PaintQuad>,

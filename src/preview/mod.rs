@@ -79,6 +79,14 @@ use crate::org_syntax::{
     inline::{InlineKind, InlineSpan, InlineText, parse as parse_inline},
 };
 
+pub(crate) fn styled_document_inline(parsed: InlineText) -> StyledText {
+    view::styled_inline_runs(
+        parsed.text.into(),
+        parsed.spans.into(),
+        *preview_style(PreviewStyleId::Base),
+    )
+}
+
 pub(in crate::preview) fn parse_document_inline(
     format: DocumentFormat,
     source: &str,

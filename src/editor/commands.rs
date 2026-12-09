@@ -563,6 +563,19 @@ impl SemanticEditor {
         }
     }
 
+    pub(super) fn expand_fold_at(
+        &mut self,
+        line: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = self.snapshot(cx);
+        let path = self.session.read(cx).syntax_path().to_path_buf();
+        self.folds.expand_at(&path, &snapshot, line);
+        let target = self.folds.projection(&path, &snapshot);
+        self.animate_fold_layout(target, line, window, cx);
+    }
+
     fn toggle_block_at(
         &mut self,
         path: &std::path::Path,
@@ -655,6 +668,7 @@ impl SemanticEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_fold_peek(cx);
         let target = target.into();
         if let Some(animation) = self.fold_animation.as_mut()
             && animation.anchor.line == anchor_line
@@ -1625,6 +1639,7 @@ impl SemanticEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_fold_peek(cx);
         window.focus(&self.focus_handle, cx);
         self.finish_composition(cx);
         self.vertical_goal_x = None;
@@ -1742,6 +1757,9 @@ impl SemanticEditor {
                 return;
             }
         }
+        if self.activate_fold_peek(event.position, window, cx) {
+            return;
+        }
         if let Some((line, text_x)) = self
             .hit_rows
             .iter()
@@ -1754,11 +1772,7 @@ impl SemanticEditor {
             && self.has_fold_marker(line)
             && !self.folds.json_disclosure(line)
         {
-            let snapshot = self.snapshot(cx);
-            let path = self.session.read(cx).syntax_path().to_path_buf();
-            self.folds.expand_at(&path, &snapshot, line);
-            let target = self.folds.projection(&path, &snapshot);
-            self.animate_fold_layout(target, line, window, cx);
+            self.expand_fold_at(line, window, cx);
             return;
         }
         self.is_selecting = true;
@@ -1785,6 +1799,7 @@ impl SemanticEditor {
         if self.table_menu_is_open() {
             return;
         }
+        self.hover_fold_peek(event, cx);
         self.source_copy_hover(event.position, cx);
         self.inline_hover(event.position, cx);
         self.todo_hover(event.position, cx);
@@ -2105,6 +2120,7 @@ impl SemanticEditor {
 
     /// Scroll the content and report whether it owns horizontal scrolling.
     pub(super) fn scroll(&mut self, delta_x: f32, delta_y: f32, cx: &mut Context<Self>) -> bool {
+        self.dismiss_fold_peek(cx);
         self.hovered_link = None;
         self.dismiss_table_actions(cx);
         self.dismiss_inline(cx);
@@ -2343,6 +2359,7 @@ impl Render for SemanticEditor {
         }
         if self.focus_lost_subscription.is_none() {
             self.focus_lost_subscription = Some(cx.on_focus_lost(window, |this, _, cx| {
+                this.dismiss_fold_peek(cx);
                 this.cancel_table_resize(cx);
                 if this.cancel_inline_image_resize(cx) {
                     cx.notify();
@@ -2442,6 +2459,10 @@ impl Render for SemanticEditor {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::table_right_click))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if this.dismiss_fold_peek(cx) && event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.inline_key(event, cx) {
                     cx.stop_propagation();
                     return;
@@ -2457,6 +2478,7 @@ impl Render for SemanticEditor {
             }))
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 if !hovered {
+                    this.dismiss_fold_peek(cx);
                     if this.hovered_link.take().is_some() {
                         cx.notify();
                     }
@@ -2505,6 +2527,7 @@ impl Render for SemanticEditor {
             .children(inline_overlay)
             .children(table_overlays)
             .children(source_copy_tooltip)
+            .children(self.fold_peek_overlay(window, cx))
             .when_some(self.command_feedback.clone(), |editor, message| {
                 editor.child(
                     div()

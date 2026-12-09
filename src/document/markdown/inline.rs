@@ -104,3 +104,48 @@ pub(crate) fn parse_markdown_inline(source: &str) -> InlineText {
     result.spans.sort_by_key(|span| span.range.start);
     result
 }
+
+impl super::MarkdownIndex {
+    /// Reading styles for one displayed line, resolved in the context of its source document.
+    pub(crate) fn inline_for_row(
+        &self,
+        start: crate::document::ByteOffset,
+        display: &crate::document::TextProjection,
+    ) -> InlineText {
+        use super::MarkdownFace;
+        let mut spans = Vec::new();
+        let projection = self.project(start, display, &[], |range, face| {
+            let (kind, target) = match face {
+                MarkdownFace::Bold => (InlineKind::Bold, None),
+                MarkdownFace::Italic => (InlineKind::Italic, None),
+                MarkdownFace::Strike => (InlineKind::Strike, None),
+                MarkdownFace::Code => (InlineKind::Code, None),
+                MarkdownFace::Math(_) => (InlineKind::Latex, None),
+                MarkdownFace::Link(target) | MarkdownFace::Image(target) => {
+                    (InlineKind::Link, Some(Arc::from(target.as_str())))
+                }
+                MarkdownFace::Footnote(target) => (
+                    InlineKind::FootnoteReference,
+                    Some(Arc::from(target.as_str())),
+                ),
+                _ => return false,
+            };
+            spans.push(InlineSpan {
+                kind,
+                source: display.display_to_source(range.start)
+                    ..display.display_to_source(range.end),
+                range,
+                target,
+            });
+            false
+        });
+        spans.retain_mut(|span| {
+            span.range = projection.display_range(span.range.clone());
+            !span.range.is_empty()
+        });
+        InlineText {
+            text: projection.text,
+            spans,
+        }
+    }
+}

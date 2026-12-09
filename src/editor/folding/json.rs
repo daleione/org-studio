@@ -1,7 +1,7 @@
 //! The syntax tree is also the fold index. Looking up a disclosure only visits
 //! containers crossing the end of its source line, including in incomplete JSON.
 mod summary;
-pub(in crate::editor) use summary::{InlineClose, JsonFoldSummary, SummaryEntry, SummaryKind};
+pub(in crate::editor) use summary::{InlineClose, JsonFoldSummary, SummaryKind};
 
 use super::BlockRegion;
 use crate::document::{
@@ -183,6 +183,23 @@ impl JsonFoldTree {
 
     pub(super) fn summary(&self, line: u64) -> Option<Arc<JsonFoldSummary>> {
         self.fold(line)?.summary
+    }
+
+    pub(super) fn peek_range(&self, line: u64, first_omitted: Option<usize>) -> Option<ByteRange> {
+        let container = self.container(line)?;
+        let [open, close] = container.pair;
+        let Some(index) = first_omitted else {
+            return Some(ByteRange {
+                start: open.start,
+                end: close.end,
+            });
+        };
+        let first = container
+            .node
+            .named_children(&mut container.node.walk())
+            .filter(|child| !child.is_extra())
+            .nth(index)?;
+        Some(ByteRange::new(first.start_byte() as u64, close.start.0))
     }
 
     fn fold(&self, line: u64) -> Option<JsonFold> {

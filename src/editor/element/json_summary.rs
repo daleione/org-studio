@@ -2,32 +2,14 @@
 //! They cannot wrap the editing line or become part of a selection.
 use super::*;
 use crate::components::UiTextExt;
+use crate::editor::fold_peek::{Content, PeekHit};
 use crate::editor::folding::{FOLD_MARKER, InlineClose, SummaryKind};
-use gpui::{AnyElement, AvailableSpace, MouseButton, SharedString, canvas, div, prelude::*, rgb};
-
-struct Hint(String);
-impl Render for Hint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let theme = current_theme();
-        div()
-            .id("json-fold-tooltip")
-            .debug_selector(|| "json-fold-tooltip".into())
-            .px(px(9.))
-            .py(px(5.))
-            .max_w(px(420.))
-            .rounded_md()
-            .shadow_md()
-            .bg(rgb(theme.elevated))
-            .text_color(rgb(theme.foreground))
-            .font(crate::typography::ui_font(".SystemUIFont"))
-            .text_size(px(12.))
-            .child_text(self.0.clone())
-    }
-}
+use gpui::{AnyElement, AvailableSpace, SharedString, canvas, div, prelude::*, rgb};
 
 struct Piece {
     element: AnyElement,
     width: Pixels,
+    peek: Option<Content>,
 }
 
 impl Piece {
@@ -40,7 +22,11 @@ impl Piece {
                 cx,
             )
             .width;
-        Self { element, width }
+        Self {
+            element,
+            width,
+            peek: None,
+        }
     }
 }
 
@@ -88,22 +74,10 @@ fn badge_digit(label: SharedString, diameter: Pixels) -> impl IntoElement {
     .size_full()
 }
 
-fn item_badge(
-    host: &gpui::Entity<SemanticEditor>,
-    line: u64,
-    i: usize,
-    entry: &crate::editor::folding::SummaryEntry,
-    height: Pixels,
-    version: (crate::document::DocumentId, crate::document::Revision),
-) -> impl IntoElement + use<> {
+fn item_badge(label: SharedString, height: Pixels) -> gpui::Div {
     let fill = rgb(current_theme().fold_accent);
     let diameter = height * 0.60;
-    let label: SharedString = entry.label.clone().into();
-    let editor = host.downgrade();
-    let hint_editor = editor.clone();
     div()
-        .id(("json-fold-item", entry.offset.0 as usize))
-        .debug_selector(move || format!("json-fold-item-{line}-{i}"))
         .group("json-fold-item")
         .w(diameter + px(2.))
         .h(height)
@@ -113,7 +87,6 @@ fn item_badge(
         .font(crate::typography::ui_font(".SystemUIFont"))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(gpui::white())
-        .cursor_pointer()
         .child(
             div()
                 .size(diameter)
@@ -124,25 +97,6 @@ fn item_badge(
                 })
                 .child(badge_digit(label, diameter)),
         )
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            let _ = editor.update(cx, |editor, cx| {
-                let snapshot = editor.snapshot(cx);
-                if (snapshot.document_id(), snapshot.revision()) == version {
-                    editor.select_json_item(line, i, window, cx);
-                }
-            });
-            cx.stop_propagation();
-        })
-        .tooltip(move |_, cx| {
-            let hint = hint_editor
-                .upgrade()
-                .and_then(|editor| {
-                    let editor = editor.read(cx);
-                    editor.folds.json_item_hint(line, i, editor.ui_language)
-                })
-                .unwrap_or_default();
-            cx.new(|_| Hint(hint)).into()
-        })
 }
 
 fn closing_punctuation(
@@ -205,11 +159,11 @@ pub(super) fn prepaint(
     viewport: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
-) -> Vec<SummaryRow> {
+) -> (Vec<SummaryRow>, Vec<PeekHit>) {
+    let mut hits = Vec::new();
     let mut elements = Vec::new();
     let editor = host.read(cx);
     let snapshot = editor.snapshot(cx);
-    let version = (snapshot.document_id(), snapshot.revision());
     let language = editor.ui_language;
     let selection = editor.selection;
     let animating = editor.fold_animation.is_some();
@@ -229,6 +183,19 @@ pub(super) fn prepaint(
         if !row.folded && dots.is_none() {
             continue;
         }
+        let gutter_hit = row
+            .folded
+            .then_some(row.hit.fold_disclosure)
+            .flatten()
+            .map(|bounds| {
+                hits.push(PeekHit::new(
+                    line,
+                    Content::JsonBody,
+                    bounds,
+                    bounds.origin.x,
+                ));
+                hits.len() - 1
+            });
         let summary = host.read(cx).folds.json_summary(line);
         if summary.is_some() && !row.folded {
             continue;
@@ -313,14 +280,18 @@ pub(super) fn prepaint(
             let available = available - close.as_ref().map_or(px(0.), |end| end.width + gap);
             for (i, entry) in summary.entries.iter().enumerate() {
                 let item = match summary.kind {
-                    SummaryKind::Items => {
-                        item_badge(host, line, i, entry, height, version).into_any_element()
-                    }
-                    SummaryKind::Keys | SummaryKind::Values => {
-                        label(entry.label.clone()).into_any_element()
-                    }
+                    SummaryKind::Items => item_badge(entry.label.clone().into(), height),
+                    SummaryKind::Keys | SummaryKind::Values => label(entry.label.clone()),
                 };
-                pieces.push(Piece::measure(
+                let item = if summary.kind == SummaryKind::Values {
+                    item.into_any_element()
+                } else {
+                    item.id(("json-fold-item", entry.value.start.0 as usize))
+                        .debug_selector(move || format!("json-fold-item-{line}-{i}"))
+                        .cursor_pointer()
+                        .into_any_element()
+                };
+                let mut piece = Piece::measure(
                     div()
                         .flex()
                         .items_center()
@@ -328,7 +299,11 @@ pub(super) fn prepaint(
                         .when(i + 1 < summary.total, |s| s.child(label(",".into()))),
                     window,
                     cx,
-                ));
+                );
+                if summary.kind != SummaryKind::Values {
+                    piece.peek = Some(Content::JsonValue(i));
+                }
+                pieces.push(piece);
             }
             // Reserve the real measured width of the remainder before accepting a prefix.
             loop {
@@ -350,12 +325,23 @@ pub(super) fn prepaint(
                     .fold(px(0.), |a, b| a + b)
                     - gap;
                 if width <= available {
-                    pieces.extend(tail);
+                    if remaining == 0
+                        && summary.kind == SummaryKind::Values
+                        && let Some(index) = gutter_hit
+                    {
+                        hits.remove(index);
+                    }
+                    let first_omitted = pieces.len();
+                    pieces.extend(tail.map(|mut piece| {
+                        piece.peek = Some(Content::JsonRemainder(first_omitted));
+                        piece
+                    }));
                     break;
                 }
                 if pieces.pop().is_none() {
-                    let compact = Piece::measure(label(format!("+{remaining}")), window, cx);
+                    let mut compact = Piece::measure(label(format!("+{remaining}")), window, cx);
                     if compact.width <= available {
+                        compact.peek = Some(Content::JsonRemainder(0));
                         pieces.push(compact);
                     }
                     break;
@@ -367,18 +353,30 @@ pub(super) fn prepaint(
         } else {
             let dots = &FOLD_MARKER[..dots.unwrap_or(FOLD_MARKER.len())];
             if !dots.is_empty() {
-                let piece = Piece::measure(label(dots.to_owned()), window, cx);
+                let mut piece = Piece::measure(label(dots.to_owned()), window, cx);
                 if piece.width <= available {
+                    piece.peek = Some(Content::JsonBody);
                     pieces.push(piece);
                 }
             }
         }
         if !pieces.is_empty() {
+            let anchor_x = x;
             let row_elements =
                 window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
                     pieces
                         .into_iter()
                         .map(|mut piece| {
+                            if let Some(content) = piece.peek
+                                && row.folded
+                            {
+                                let bounds =
+                                    Bounds::new(point(x, y), size(piece.width + gap, height))
+                                        .intersect(&clip);
+                                if !bounds.is_empty() {
+                                    hits.push(PeekHit::new(line, content, bounds, anchor_x));
+                                }
+                            }
                             piece.element.prepaint_at(point(x, y), window, cx);
                             x += piece.width + gap;
                             piece.element
@@ -396,5 +394,5 @@ pub(super) fn prepaint(
             });
         }
     }
-    elements
+    (elements, hits)
 }
