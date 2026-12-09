@@ -320,18 +320,18 @@ pub fn parse_range(snapshot: &dyn TextSnapshot, range: ByteRange) -> Option<Bloc
             continue;
         }
 
-        if let Some((kind, end_marker, content_start)) = block_start(trimmed, line.range.end.0) {
+        if let Some(opening) = BlockOpening::parse(trimmed) {
             paragraph = None;
             let id = arena.push(BlockNode {
                 syntax_id: SyntaxId::default(),
-                kind,
+                kind: opening.kind(),
                 source: line.range,
-                content: ByteRange::new(content_start, content_start),
+                content: ByteRange::new(line.range.end.0, line.range.end.0),
                 parent,
                 first_child: None,
                 next_sibling: None,
             });
-            open_block = Some((id, end_marker));
+            open_block = Some((id, opening.end_marker()));
             continue;
         }
 
@@ -591,30 +591,50 @@ fn heading(line: &str, line_start: u64) -> Option<(u16, u64)> {
     Some((stars.min(u16::MAX as usize) as u16, content_start))
 }
 
-fn block_start(line: &str, content_start: u64) -> Option<(BlockKind, String, u64)> {
-    let lower = line.to_ascii_lowercase();
-    let rest = lower.strip_prefix("#+begin_")?;
-    let name_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-    let name = &rest[..name_end];
-    let kind = match name {
-        "src" => {
-            let language = line.split_whitespace().nth(1).map(Arc::from);
-            BlockKind::SourceBlock { language }
-        }
-        "example" => BlockKind::ExampleBlock,
-        "quote" => BlockKind::QuoteBlock,
-        "verse" => BlockKind::VerseBlock,
-        "center" => BlockKind::CenterBlock,
-        "comment" => BlockKind::CommentBlock,
-        "export" => BlockKind::ExportBlock {
-            backend: line.split_whitespace().nth(1).map(Arc::from),
-        },
-        _ => BlockKind::SpecialBlock {
-            name: Arc::from(name),
-        },
-    };
+pub(crate) struct BlockOpening<'a> {
+    pub(crate) name: String,
+    pub(crate) argument: Option<&'a str>,
+}
 
-    Some((kind, format!("#+end_{name}"), content_start))
+impl<'a> BlockOpening<'a> {
+    pub(crate) fn parse(line: &'a str) -> Option<Self> {
+        const PREFIX: &str = "#+begin_";
+        let (prefix, rest) = line.trim_start().split_at_checked(PREFIX.len())?;
+        if !prefix.eq_ignore_ascii_case(PREFIX) {
+            return None;
+        }
+        let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        if name.is_empty() {
+            return None;
+        }
+        Some(Self {
+            name: name.to_ascii_lowercase(),
+            argument: args.split_whitespace().next(),
+        })
+    }
+
+    pub(crate) fn end_marker(&self) -> String {
+        format!("#+end_{}", self.name)
+    }
+
+    fn kind(&self) -> BlockKind {
+        match self.name.as_str() {
+            "src" => BlockKind::SourceBlock {
+                language: self.argument.map(Arc::from),
+            },
+            "example" => BlockKind::ExampleBlock,
+            "quote" => BlockKind::QuoteBlock,
+            "verse" => BlockKind::VerseBlock,
+            "center" => BlockKind::CenterBlock,
+            "comment" => BlockKind::CommentBlock,
+            "export" => BlockKind::ExportBlock {
+                backend: self.argument.map(Arc::from),
+            },
+            name => BlockKind::SpecialBlock {
+                name: Arc::from(name),
+            },
+        }
+    }
 }
 
 fn drawer_start(line: &str, content_start: u64) -> Option<(Arc<str>, u64)> {

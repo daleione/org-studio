@@ -51,14 +51,16 @@ pub(super) fn prepare_run_buttons(
             if row.animation_clip_y.is_some() {
                 return None;
             }
-            let body = row.block.as_ref().is_some_and(|block| {
-                block.kind == syntax::EditorBlockKind::Source && block.is_first_source_body_line()
+            let runnable = row.block.as_ref().filter(|block| {
+                matches!(
+                    block.kind,
+                    syntax::EditorBlockKind::Source { runnable: true }
+                )
             });
+            let body =
+                runnable.is_some_and(syntax::EditorBlockDecoration::is_first_source_body_line);
             let folded_source = row.folded
-                && row.block.as_ref().is_some_and(|block| {
-                    block.kind == syntax::EditorBlockKind::Source
-                        && block.edge == syntax::EditorBlockEdge::Open
-                });
+                && runnable.is_some_and(|block| block.edge == syntax::EditorBlockEdge::Open);
             let directive = (row.style_id == syntax::EditorStyleId::Meta && row.block.is_none())
                 .then(|| {
                     snapshot
@@ -119,7 +121,7 @@ pub(super) fn prepare_run_buttons(
                 chrome.viewport.left() - px(GUTTER_PADDING - 1.0)
             } else {
                 chrome.left
-                    + px(editor_block_left_inset(&syntax::EditorBlockKind::Source)
+                    + px(editor_block_left_inset(&runnable?.kind)
                         + SOURCE_GUTTER_INSET
                         + (SOURCE_GUTTER_WIDTH - button_size) / 2.0)
             };

@@ -5,6 +5,23 @@ fn snapshot(source: &str) -> DocumentSnapshot {
     DocumentSnapshot::from_utf8(source.as_bytes().to_vec()).unwrap()
 }
 
+#[test]
+fn incomplete_block_opener_leaves_the_next_source_block_executable() {
+    for incomplete in ["#+begin_", "  #+BEGIN_ python"] {
+        let source = format!("{incomplete}\n  #+BeGiN_sRc\tPyThOn3\nreturn 42\n  #+END_SRC\n");
+        let offset = ByteOffset(source.find("  #+BeGiN_sRc").unwrap() as u64);
+        let request = crate::babel::prepare_execution(
+            &snapshot(&source),
+            Path::new("/tmp/example.org"),
+            Selection::caret(offset),
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(request.source_block_start, offset);
+        assert_eq!(request.language_name(), "Python");
+    }
+}
+
 fn mysql_request(source: &str) -> Result<BabelExecutionRequest, String> {
     prepare_source_block_execution(
         &snapshot(source),

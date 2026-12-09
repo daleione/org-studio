@@ -74,7 +74,9 @@ pub(super) fn editor_block_accent(
     theme: &crate::theme::Theme,
 ) -> u32 {
     match kind {
-        syntax::EditorBlockKind::Source => theme.meta,
+        syntax::EditorBlockKind::Source { .. } | syntax::EditorBlockKind::MarkdownFence => {
+            theme.meta
+        }
         syntax::EditorBlockKind::Example => theme.attribute,
         syntax::EditorBlockKind::Quote => theme.string,
         syntax::EditorBlockKind::Verse => theme.function,
@@ -82,7 +84,6 @@ pub(super) fn editor_block_accent(
         syntax::EditorBlockKind::Comment => theme.comment,
         syntax::EditorBlockKind::Export => theme.type_name,
         syntax::EditorBlockKind::Special(_) => theme.foreground_dim,
-        syntax::EditorBlockKind::MarkdownFence => theme.meta,
     }
 }
 

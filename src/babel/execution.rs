@@ -6,6 +6,7 @@ use crate::{
         TextSnapshot,
     },
     org_syntax::BlockKind,
+    typst_runtime::OutputFormat,
 };
 
 #[cfg(test)]
@@ -40,6 +41,7 @@ enum RequestedResult {
         attributes: String,
     },
     File {
+        format: OutputFormat,
         target: PathBuf,
         link: String,
         edit: Option<TextEdit>,
@@ -69,11 +71,8 @@ enum PreparedResult {
 
 #[derive(Clone, Copy)]
 pub(super) enum BabelExecutor {
-    Diagram {
-        language: crate::preview::DiagramLanguage,
-        format: typstuml::render::Format,
-    },
-    Typst(crate::typst_runtime::OutputFormat),
+    Diagram(crate::preview::DiagramLanguage),
+    Typst,
     Python,
     Shell,
     Bash,
@@ -81,16 +80,41 @@ pub(super) enum BabelExecutor {
 }
 
 impl BabelExecutor {
+    fn from_language(language: &str) -> Option<Self> {
+        match language.to_ascii_lowercase().as_str() {
+            "sql" => Some(Self::MySql),
+            "typst" | "typ" => Some(Self::Typst),
+            "python" | "python3" => Some(Self::Python),
+            "sh" | "shell" => Some(Self::Shell),
+            "bash" => Some(Self::Bash),
+            _ => crate::preview::DiagramLanguage::from_source_language(Some(language))
+                .map(Self::Diagram),
+        }
+    }
+
+    fn external_program(self) -> Option<&'static str> {
+        match self {
+            Self::Python => Some("python3"),
+            Self::Shell => Some("/bin/sh"),
+            Self::Bash => Some("/bin/bash"),
+            _ => None,
+        }
+    }
+
     pub(super) fn language_name(self) -> &'static str {
         match self {
-            Self::Diagram { language, .. } => language.display_name(),
-            Self::Typst(_) => "Typst",
+            Self::Diagram(language) => language.display_name(),
+            Self::Typst => "Typst",
             Self::Python => "Python",
             Self::Shell => "Shell",
             Self::Bash => "Bash",
             Self::MySql => "MySQL",
         }
     }
+}
+
+pub(crate) fn supports_source_language(language: &str) -> bool {
+    BabelExecutor::from_language(language).is_some()
 }
 
 impl BabelExecutionRequest {
@@ -139,27 +163,27 @@ impl BabelExecutionRequest {
         };
         let silent = !self.writes_result();
         let marker = name.as_ref().map(|n| format!(" {n}")).unwrap_or_default();
-        self.result = match &self.result {
-            RequestedResult::File { target, link, .. } => RequestedResult::File {
-                target: target.clone(),
-                link: link.clone(),
-                edit: (!silent)
+        match &mut self.result {
+            RequestedResult::File { link, edit, .. } => {
+                *edit = (!silent)
                     .then(|| {
                         let replacement = format!(
                             "{newline}#+RESULTS:{marker}{newline}{attributes}{link}{newline}"
                         );
                         (existing != replacement).then(|| TextEdit::new(range, replacement))
                     })
-                    .flatten(),
-            },
-            RequestedResult::Data { .. } => RequestedResult::Data {
-                range,
-                existing,
-                newline,
-                silent,
-                attributes,
-            },
-        };
+                    .flatten();
+            }
+            result @ RequestedResult::Data { .. } => {
+                *result = RequestedResult::Data {
+                    range,
+                    existing,
+                    newline,
+                    silent,
+                    attributes,
+                }
+            }
+        }
         self.name = name;
         self.document_id = snapshot.document_id();
         self.revision = snapshot.revision();
@@ -172,12 +196,7 @@ impl BabelExecutionRequest {
     }
 
     pub(crate) fn external_program(&self) -> Option<&'static str> {
-        match self.executor {
-            BabelExecutor::Python => Some("python3"),
-            BabelExecutor::Shell => Some("/bin/sh"),
-            BabelExecutor::Bash => Some("/bin/bash"),
-            _ => None,
-        }
+        self.executor.external_program()
     }
 
     fn data_result_edit(&self, payload: &str) -> Option<TextEdit> {
@@ -301,7 +320,17 @@ pub(super) fn prepare_at(
         unreachable!("source block was selected above")
     };
     let language = language.as_deref().unwrap_or("");
-    if language.eq_ignore_ascii_case("sql") {
+    let executor = BabelExecutor::from_language(language).ok_or_else(|| {
+        format!(
+            "No Babel executor is registered for {}",
+            if language.is_empty() {
+                "this block"
+            } else {
+                language
+            }
+        )
+    })?;
+    if matches!(executor, BabelExecutor::MySql) {
         return prepare_mysql(
             snapshot,
             document_path,
@@ -311,37 +340,7 @@ pub(super) fn prepare_at(
             headers,
         );
     }
-    let diagram_language = crate::preview::DiagramLanguage::from_source_language(Some(language));
-    let typst_source =
-        language.eq_ignore_ascii_case("typst") || language.eq_ignore_ascii_case("typ");
-    let external =
-        if language.eq_ignore_ascii_case("python") || language.eq_ignore_ascii_case("python3") {
-            Some(BabelExecutor::Python)
-        } else if ["sh", "shell"]
-            .iter()
-            .any(|name| language.eq_ignore_ascii_case(name))
-        {
-            Some(BabelExecutor::Shell)
-        } else if language.eq_ignore_ascii_case("bash") {
-            Some(BabelExecutor::Bash)
-        } else {
-            None
-        };
-    let executor_name = match (diagram_language, typst_source, external) {
-        (Some(diagram), _, _) => diagram.display_name(),
-        (None, true, _) => "Typst",
-        (None, false, Some(executor)) => executor.language_name(),
-        (None, false, None) => {
-            return Err(format!(
-                "No Babel executor is registered for {}",
-                if language.is_empty() {
-                    "this block"
-                } else {
-                    language
-                }
-            ));
-        }
-    };
+    let executor_name = executor.language_name();
 
     let opening = snapshot.copy_range(ByteRange {
         start: block.source.start,
@@ -367,7 +366,7 @@ pub(super) fn prepare_at(
         super::syntax::result_range(snapshot, blocks, block_index, true)?;
     let existing_result = snapshot.copy_range(result_range);
     let file = headers.get(":file").filter(|file| !file.is_empty());
-    let (executor, result) = if let Some(executor) = external {
+    let result = if executor.external_program().is_some() {
         if file.is_some() {
             return Err(format!(
                 "{executor_name} does not support :file results yet"
@@ -396,16 +395,13 @@ pub(super) fn prepare_at(
                 return Err(format!("{executor_name} does not support :results {value}"));
             }
         }
-        (
-            executor,
-            RequestedResult::Data {
-                range: result_range,
-                existing: existing_result,
-                newline,
-                silent,
-                attributes,
-            },
-        )
+        RequestedResult::Data {
+            range: result_range,
+            existing: existing_result,
+            newline,
+            silent,
+            attributes,
+        }
     } else {
         let file = file
             .ok_or_else(|| format!("{executor_name} execution requires a :file header argument"))?;
@@ -418,23 +414,8 @@ pub(super) fn prepare_at(
         if target == document_path {
             return Err("The Babel result must not overwrite the Org document".to_owned());
         }
-        let executor = if typst_source {
-            BabelExecutor::Typst(
-                crate::typst_runtime::OutputFormat::infer_from_path(&target)
-                    .ok_or_else(|| "Typst :file must end in .svg, .png, or .pdf".to_owned())?,
-            )
-        } else {
-            let language = diagram_language.expect("diagram language checked above");
-            BabelExecutor::Diagram {
-                language,
-                format: typstuml::render::Format::infer_from_path(&target).ok_or_else(|| {
-                    format!(
-                        "{} :file must end in .svg, .png, or .pdf",
-                        language.display_name()
-                    )
-                })?,
-            }
-        };
+        let format = OutputFormat::infer_from_path(&target)
+            .ok_or_else(|| format!("{executor_name} :file must end in .svg, .png, or .pdf"))?;
         let link = format!("[[file:{file}]]");
         let edit = if silent {
             None
@@ -448,7 +429,12 @@ pub(super) fn prepare_at(
             };
             (existing_result != replacement).then(|| TextEdit::new(result_range, replacement))
         };
-        (executor, RequestedResult::File { target, link, edit })
+        RequestedResult::File {
+            format,
+            target,
+            link,
+            edit,
+        }
     };
 
     Ok(BabelExecutionRequest {
@@ -516,10 +502,7 @@ pub(crate) fn execute_source_block(
             kind: PreparedResult::Text,
         });
     }
-    if matches!(
-        request.executor,
-        BabelExecutor::Python | BabelExecutor::Shell | BabelExecutor::Bash
-    ) {
+    if request.external_program().is_some() {
         let mut data = execute_external(
             request.executor,
             &request.source,
@@ -590,13 +573,28 @@ pub(crate) fn execute_source_block(
             kind: PreparedResult::Text,
         });
     }
+    let RequestedResult::File {
+        format,
+        target,
+        link,
+        edit,
+    } = request.result
+    else {
+        unreachable!("renderers produce files")
+    };
     let (bytes, warnings) = match request.executor {
-        BabelExecutor::Diagram { language, format } => {
+        BabelExecutor::Diagram(language) => {
             let rendered = crate::typst_runtime::run_with_cache_cleanup(|| {
                 typstuml::render::render_source_with_language(
                     &request.source,
                     language.input_language(),
-                    format,
+                    match format {
+                        OutputFormat::Pdf => typstuml::render::Format::Pdf,
+                        OutputFormat::Svg => typstuml::render::Format::Svg,
+                        OutputFormat::Png => typstuml::render::Format::Png {
+                            scale: typstuml::runtime::DEFAULT_PNG_SCALE,
+                        },
+                    },
                 )
             })
             .map_err(|error| {
@@ -616,7 +614,7 @@ pub(crate) fn execute_source_block(
                     .collect(),
             )
         }
-        BabelExecutor::Typst(format) => {
+        BabelExecutor::Typst => {
             let output = crate::typst_runtime::shared_engine()
                 .compile(
                     request.source.clone(),
@@ -646,12 +644,7 @@ pub(crate) fn execute_source_block(
         BabelExecutor::Python
         | BabelExecutor::Shell
         | BabelExecutor::Bash
-        | BabelExecutor::MySql => {
-            unreachable!("external languages handled above")
-        }
-    };
-    let RequestedResult::File { target, link, edit } = request.result else {
-        unreachable!("renderers produce files")
+        | BabelExecutor::MySql => unreachable!("data executors return before file rendering"),
     };
     let artifact = write_temporary_output(&target, &request.document_root, &bytes)?;
     Ok(PreparedBabelOutput {

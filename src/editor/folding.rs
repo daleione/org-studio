@@ -655,11 +655,8 @@ fn is_block_boundary_candidate(path: &Path, snapshot: &DocumentSnapshot, line: u
         return false;
     };
     let text = snapshot.copy_range(range);
-    let trimmed = text.trim_start();
     match format {
-        DocumentFormat::Org => trimmed
-            .get(.."#+begin_".len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("#+begin_")),
+        DocumentFormat::Org => crate::org_syntax::BlockOpening::parse(&text).is_some(),
         DocumentFormat::Markdown => crate::document::markdown::fence_open(&text).is_some(),
     }
 }

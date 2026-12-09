@@ -751,7 +751,7 @@ fn source_body_in(
     code_boundary(language, &opening.text, &mut context);
     if !matches!(
         context.block_kind,
-        Some(EditorBlockKind::Source | EditorBlockKind::MarkdownFence)
+        Some(EditorBlockKind::Source { .. } | EditorBlockKind::MarkdownFence)
     ) {
         return None;
     }
@@ -841,20 +841,27 @@ fn code_boundary(language: Language, text: &str, code: &mut CodeContext) -> bool
                 }
                 return false;
             }
-            if let Some((name, language)) = org_block_start(trimmed) {
+            if let Some(opening) = crate::org_syntax::BlockOpening::parse(trimmed) {
                 code.in_block = true;
-                code.block_kind = Some(match name.as_str() {
-                    "src" => EditorBlockKind::Source,
+                code.block_kind = Some(match opening.name.as_str() {
+                    "src" => EditorBlockKind::Source {
+                        runnable: opening
+                            .argument
+                            .is_some_and(crate::babel::supports_source_language),
+                    },
                     "example" => EditorBlockKind::Example,
                     "quote" => EditorBlockKind::Quote,
                     "verse" => EditorBlockKind::Verse,
                     "center" => EditorBlockKind::Center,
                     "comment" => EditorBlockKind::Comment,
                     "export" => EditorBlockKind::Export,
-                    _ => EditorBlockKind::Special(Arc::from(name.as_str())),
+                    name => EditorBlockKind::Special(Arc::from(name)),
                 });
-                code.org_end_marker = Some(Arc::from(format!("#+end_{name}")));
-                code.code_language = language;
+                code.org_end_marker = Some(Arc::from(opening.end_marker()));
+                code.code_language = (opening.name == "src")
+                    .then_some(opening.argument)
+                    .flatten()
+                    .map(Arc::from);
                 code.block_body_line = 0;
                 true
             } else {
@@ -887,23 +894,6 @@ fn code_boundary(language: Language, text: &str, code: &mut CodeContext) -> bool
             false
         }
     }
-}
-
-fn org_block_start(text: &str) -> Option<(String, Option<Arc<str>>)> {
-    let rest = text
-        .get("#+begin_".len()..)
-        .filter(|_| starts_with_ascii_case_insensitive(text, "#+begin_"))?;
-    let name = rest
-        .split_once(char::is_whitespace)
-        .map_or(rest, |(name, _)| name);
-    if name.is_empty() {
-        return None;
-    }
-    let name = name.to_ascii_lowercase();
-    let language = (name == "src")
-        .then(|| text.split_whitespace().nth(1).map(Arc::from))
-        .flatten();
-    Some((name, language))
 }
 
 fn starts_with_ascii_case_insensitive(text: &str, prefix: &str) -> bool {

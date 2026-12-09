@@ -3,7 +3,7 @@ use super::*;
 fn block_row(edge: EditorBlockEdge, top: f32) -> EditorBlockPaintRow {
     EditorBlockPaintRow {
         block: Some(EditorBlockDecoration {
-            kind: EditorBlockKind::Source,
+            kind: EditorBlockKind::Source { runnable: false },
             edge,
             body_line: (edge == EditorBlockEdge::Body).then_some(1),
         }),
@@ -16,7 +16,10 @@ fn block_row(edge: EditorBlockEdge, top: f32) -> EditorBlockPaintRow {
 
 #[test]
 fn source_block_chrome_covers_only_the_body() {
-    for kind in [EditorBlockKind::Source, EditorBlockKind::MarkdownFence] {
+    for kind in [
+        EditorBlockKind::Source { runnable: false },
+        EditorBlockKind::MarkdownFence,
+    ] {
         let rows = [
             block_row(EditorBlockEdge::Open, 0.0),
             block_row(EditorBlockEdge::Body, 28.0),
@@ -75,8 +78,8 @@ fn org_source_block_actions_follow_first_body_line_and_hover(cx: &mut gpui::Test
         "WHERE id = 999999;\n",
         "#+end_src\n",
         "\n",
-        "#+begin_src rust\n",
-        "fn main() {}\n",
+        "#+begin_src Bash\n",
+        "echo ready\n",
         "#+end_src\n",
         "after\n",
     );
@@ -201,6 +204,72 @@ fn org_source_block_actions_follow_first_body_line_and_hover(cx: &mut gpui::Test
             source
         );
     });
+}
+
+#[gpui::test]
+fn unsupported_source_blocks_keep_copy_only_when_expanded_and_folded(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(crate::editor::init);
+    for opening in ["#+begin_src json", "#+begin_src", "#+begin_src unknown"] {
+        let source = format!("{opening}\n{{}}\n#+end_src\n");
+        let session =
+            cx.new(|_| DocumentSession::from_utf8("data.org".into(), source.into_bytes()).unwrap());
+        let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+        view.run_until_parked();
+        let header = view.read(|cx| {
+            let e = editor.read(cx);
+            assert!(e.source_run_buttons.is_empty());
+            assert_eq!(e.source_copy.buttons.len(), 1);
+            let row = &e.hit_rows[0];
+            gpui::point(
+                row.text_origin_x + px(1.),
+                row.origin_y + row.line_height / 2.,
+            )
+        });
+        view.simulate_click(header, Modifiers::default());
+        view.simulate_keystrokes("tab");
+        editor.update(view, |e, cx| {
+            e.finish_fold_animation();
+            cx.notify();
+        });
+        view.run_until_parked();
+        view.read(|cx| {
+            let e = editor.read(cx);
+            assert!(e.has_fold_marker(0));
+            assert!(e.source_run_buttons.is_empty());
+            assert_eq!(e.source_copy.buttons.len(), 1);
+        });
+    }
+}
+
+#[gpui::test]
+fn editing_the_source_language_refreshes_the_run_action(cx: &mut gpui::TestAppContext) {
+    use crate::document::{ByteOffset, EditOrigin, Selection};
+    cx.update(crate::editor::init);
+    let source = "  #+BEGIN_SRC json\n42\n  #+END_SRC\n";
+    let session = cx.new(|_| {
+        DocumentSession::from_utf8("sample.org".into(), source.as_bytes().to_vec()).unwrap()
+    });
+    let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+    let start = source.find("json").unwrap() as u64;
+    let mut old = "json";
+    for (language, count) in [("PyThOn3", 1), ("json", 0)] {
+        editor.update(view, |e, cx| {
+            e.set_selection(
+                Selection::new(ByteOffset(start), ByteOffset(start + old.len() as u64)),
+                cx,
+            );
+            e.replace_selection(language, EditOrigin::Other, cx);
+        });
+        view.run_until_parked();
+        view.read(|cx| {
+            let e = editor.read(cx);
+            assert_eq!(e.source_run_buttons.len(), count);
+            assert_eq!(e.source_copy.buttons.len(), 1);
+        });
+        old = language;
+    }
 }
 
 #[gpui::test]

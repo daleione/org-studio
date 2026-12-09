@@ -625,5 +625,9 @@ mod tests {
             assert!(!w.babel_versions_current(&plan.versions, cx));
             assert!(!directory.path().join("library.org").exists());
         });
+        // Release the workspace's file watcher before the fixture directory is removed.
+        drop(workspace);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
     }
 }

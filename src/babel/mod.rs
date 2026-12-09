@@ -15,7 +15,7 @@ mod syntax;
 mod tangle;
 mod value;
 
-pub(crate) use execution::PreparedBabelOutput;
+pub(crate) use execution::{PreparedBabelOutput, supports_source_language};
 #[cfg(test)]
 pub(crate) use execution::{execute_source_block, prepare_source_block_execution};
 pub(crate) use tangle::{prepare_tangle, tangle_document};

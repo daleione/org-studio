@@ -199,7 +199,7 @@ fn style_snapshot_marks_code_body_without_hiding_boundaries() {
     assert_eq!(
         styles.lines[0].block,
         Some(EditorBlockDecoration {
-            kind: EditorBlockKind::Source,
+            kind: EditorBlockKind::Source { runnable: false },
             edge: EditorBlockEdge::Open,
             body_line: None,
         })
@@ -211,7 +211,7 @@ fn style_snapshot_marks_code_body_without_hiding_boundaries() {
     assert_eq!(
         styles.lines[2].block,
         Some(EditorBlockDecoration {
-            kind: EditorBlockKind::Source,
+            kind: EditorBlockKind::Source { runnable: false },
             edge: EditorBlockEdge::Close,
             body_line: None,
         })
@@ -284,7 +284,7 @@ fn every_standard_and_custom_org_block_keeps_its_decoration_kind() {
         &EditorSyntaxService::default(),
     );
     let expected = [
-        EditorBlockKind::Source,
+        EditorBlockKind::Source { runnable: false },
         EditorBlockKind::Example,
         EditorBlockKind::Quote,
         EditorBlockKind::Verse,

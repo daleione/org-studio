@@ -22,7 +22,7 @@ pub(in crate::editor) enum EditorStyleId {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(in crate::editor) enum EditorBlockKind {
-    Source,
+    Source { runnable: bool },
     Example,
     Quote,
     Verse,
@@ -49,7 +49,7 @@ pub(in crate::editor) struct EditorBlockDecoration {
 
 impl EditorBlockKind {
     pub(in crate::editor) fn is_source(&self) -> bool {
-        matches!(self, Self::Source | Self::MarkdownFence)
+        matches!(self, Self::Source { .. } | Self::MarkdownFence)
     }
 }
 
