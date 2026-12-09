@@ -251,6 +251,8 @@
   "link.apply": "应用",
   "link.cancel": "取消",
   "link.source_changed": "链接已发生变化，请重新打开组件后编辑。",
+  "display.markdown_local": "显示当前结构的 Markdown 源码",
+  "display.markdown_full": "切换全文 Markdown 源码",
   "display.links": "切换链接描述显示",
   "display.stars": "切换标题前导星号",
   "display.heading_bullets": "切换标题符号美化",

@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use gpui::{Context, EventEmitter, ListOffset, ListState, ScrollHandle, Window, px};
@@ -1151,14 +1151,13 @@ impl ReadingPreviewPanel {
             if animation.revision != revision {
                 return;
             }
+            let now = cx.background_executor().now();
             let Some(started_at) = animation.started_at else {
-                animation.started_at = Some(Instant::now());
+                animation.started_at = Some(now);
                 this.schedule_fold_animation_frame(revision, window, cx);
                 return;
             };
-            let progress = crate::motion::FOLD_MOTION
-                .sample(started_at, Instant::now())
-                .progress;
+            let progress = crate::motion::FOLD_MOTION.sample(started_at, now).progress;
             animation.progress = progress;
             for shell in animation.segments.iter() {
                 this.list_state

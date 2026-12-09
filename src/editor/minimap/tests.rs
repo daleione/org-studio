@@ -15,7 +15,6 @@ fn prepared_layout_key(revision: u64, wrap_width: f32) -> PreparedLayoutKey {
         font: Font::default(),
         font_size_bits: 15.0_f32.to_bits(),
         content_scale_bits: 1.0_f32.to_bits(),
-        fold_revision: 0,
         inline_images: true,
         inline_image_overrides: Arc::from([]),
         inline_image_resource_generation: 0,

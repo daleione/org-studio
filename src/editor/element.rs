@@ -61,7 +61,7 @@ use super::{HitRow, SemanticEditor, highlight::RangeHighlight, syntax};
 
 use blocks::{
     editor_block_accent, editor_block_content_width, editor_block_left_inset,
-    editor_block_text_inset, editor_block_wrap_width, editor_row_background, is_source_block_kind,
+    editor_block_text_inset, editor_block_wrap_width, editor_row_background,
 };
 use cookie::push_cookie_progress_quads;
 use minimap::{MinimapPaint, build_minimap};

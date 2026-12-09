@@ -19,13 +19,25 @@ impl SemanticEditor {
     }
 
     pub(crate) fn edit_link_at_caret(&mut self, cx: &mut Context<Self>) {
-        if self.is_read_only(cx)
-            || DocumentFormat::detect(self.session.read(cx).syntax_path())
-                != Some(DocumentFormat::Org)
-        {
+        if self.is_read_only(cx) {
             return;
         }
         self.finish_composition(cx);
+        match DocumentFormat::detect(self.session.read(cx).syntax_path()) {
+            Some(DocumentFormat::Markdown) => {
+                let snapshot = self.snapshot(cx);
+                if let Some((owner, target)) = snapshot
+                    .markdown_index()
+                    .link_destination(&snapshot, self.selection.range())
+                {
+                    self.set_selection(Selection::new(target.start, target.end), cx);
+                    self.reveal_markdown_range(owner, cx);
+                }
+                return;
+            }
+            Some(DocumentFormat::Org) => {}
+            None => return,
+        }
         let snapshot = self.snapshot(cx);
         let head = self.selection.head();
         let Ok(line) = snapshot.line_index_at(head) else {

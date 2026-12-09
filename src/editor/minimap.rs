@@ -346,7 +346,6 @@ pub(super) struct PreparedLayoutKey {
     pub(super) font: Font,
     pub(super) font_size_bits: u32,
     pub(super) content_scale_bits: u32,
-    pub(super) fold_revision: u64,
     pub(super) inline_images: bool,
     pub(super) inline_image_overrides: Arc<[(u64, bool)]>,
     pub(super) inline_image_resource_generation: u64,

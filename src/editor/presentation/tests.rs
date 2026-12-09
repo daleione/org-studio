@@ -11,10 +11,21 @@ fn setup<'a>(
     Entity<SemanticEditor>,
     &'a mut VisualTestContext,
 ) {
+    setup_file(cx, "presentation.org", source)
+}
+
+fn setup_file<'a>(
+    cx: &'a mut TestAppContext,
+    path: &str,
+    source: &str,
+) -> (
+    Entity<DocumentSession>,
+    Entity<SemanticEditor>,
+    &'a mut VisualTestContext,
+) {
     cx.update(crate::editor::init);
-    let session = cx.new(|_| {
-        DocumentSession::from_utf8("presentation.org".into(), source.as_bytes().to_vec()).unwrap()
-    });
+    let session =
+        cx.new(|_| DocumentSession::from_utf8(path.into(), source.as_bytes().to_vec()).unwrap());
     let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session.clone(), cx));
     view.simulate_resize(gpui::size(px(1100.), px(800.)));
     view.run_until_parked();
@@ -316,9 +327,25 @@ fn horizontal_movement_leaves_hidden_line_edges_in_one_step(cx: &mut TestAppCont
 
 #[gpui::test]
 fn ime_in_visible_label_uses_source_utf16_ranges_and_one_undo_step(cx: &mut TestAppContext) {
+    check_label_composition(
+        cx,
+        "notes.org",
+        "e\u{301}😀 [[https://example.org/guide][Guide]]",
+    );
+}
+
+#[gpui::test]
+fn markdown_ime_preserves_source_utf16_and_undo(cx: &mut TestAppContext) {
+    check_label_composition(
+        cx,
+        "notes.md",
+        "e\u{301}😀 [Guide](https://example.org/guide)",
+    );
+}
+
+fn check_label_composition(cx: &mut TestAppContext, path: &str, original: &str) {
     use gpui::EntityInputHandler;
-    let original = "e\u{301}😀 [[https://example.org/guide][Guide]]";
-    let (session, editor, view) = setup(cx, original);
+    let (session, editor, view) = setup_file(cx, path, original);
     let label = original.find("Guide").unwrap() as u64;
     editor.update(view, |editor, cx| {
         editor.set_selection(Selection::new(ByteOffset(label), ByteOffset(label + 5)), cx)
@@ -347,10 +374,7 @@ fn ime_in_visible_label_uses_source_utf16_ranges_and_one_undo_step(cx: &mut Test
     });
     view.run_until_parked();
     assert_eq!(row_text(&editor, 0, view), "e\u{301}😀 指南😀");
-    assert_eq!(
-        source(&session, view),
-        "e\u{301}😀 [[https://example.org/guide][指南😀]]"
-    );
+    assert_eq!(source(&session, view), original.replace("Guide", "指南😀"));
     view.simulate_keystrokes("cmd-z");
     view.run_until_parked();
     assert_eq!(source(&session, view), original);
@@ -639,4 +663,160 @@ fn timestamp_component_still_uses_source_geometry_after_a_hidden_link(cx: &mut T
     view.run_until_parked();
     assert!(view.debug_bounds("timestamp-picker").is_some());
     assert_eq!(source(&session, view), original);
+}
+
+#[gpui::test]
+fn markdown_editing_reveals_only_the_damaged_structure(cx: &mut TestAppContext) {
+    let original = "[**Birds**](field.md) and *trees*";
+    let (session, editor, view) = setup_file(cx, "field.md", original);
+    assert_eq!(row_text(&editor, 0, view), "Birds and trees");
+    let end = original.find(" and").unwrap() as u64;
+    let position = view.read(|cx| {
+        let row = &editor.read(cx).hit_rows[0];
+        let edge = row.position_for_display_index("Birds".len()).unwrap();
+        gpui::point(
+            row.text_origin_x + edge.x,
+            row.origin_y + row.line_height / 2.,
+        )
+    });
+    view.simulate_click(position, Modifiers::default());
+    view.read(|cx| assert_eq!(editor.read(cx).selection.head(), ByteOffset(end)));
+    view.simulate_keystrokes("left right");
+    view.read(|cx| assert_eq!(editor.read(cx).selection.head(), ByteOffset(end)));
+    view.simulate_keystrokes("backspace");
+    view.run_until_parked();
+    assert_eq!(row_text(&editor, 0, view), "[**Birds**](field.md and trees");
+    view.simulate_input(")");
+    view.run_until_parked();
+    assert_eq!(source(&session, view), original);
+    assert_eq!(row_text(&editor, 0, view), "Birds and trees");
+    view.simulate_keystrokes("cmd-z");
+    view.run_until_parked();
+    assert_eq!(row_text(&editor, 0, view), "[**Birds**](field.md and trees");
+    view.simulate_keystrokes("cmd-shift-z");
+    view.run_until_parked();
+    assert_eq!(row_text(&editor, 0, view), "Birds and trees");
+}
+
+#[gpui::test]
+fn markdown_ambiguity_is_local_to_the_editing_pane(cx: &mut TestAppContext) {
+    let (session, editor, view) = setup_file(cx, "catalog.md", "**Lake** and **Hill**");
+    editor.update(view, |e, cx| {
+        e.set_selection(Selection::caret(ByteOffset(8)), cx)
+    });
+    view.simulate_keystrokes("backspace");
+    view.run_until_parked();
+    assert_eq!(row_text(&editor, 0, view), "**Lake* and Hill");
+    let other = view.new(|cx| SemanticEditor::new(session.clone(), cx));
+    view.read(|cx| assert!(other.read(cx).markdown.local.is_none()));
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    assert_eq!(row_text(&editor, 0, view), "*Lake and Hill");
+    editor.update(view, |e, cx| e.show_markdown_source(true, cx));
+    view.run_until_parked();
+    assert_eq!(row_text(&editor, 0, view), "**Lake* and **Hill**");
+}
+
+#[gpui::test]
+fn markdown_reference_edit_reveals_definition_and_escape_closes_local_source(
+    cx: &mut TestAppContext,
+) {
+    let original = "[Kites][bird] and *birds*.\n\n[bird]: <field (2).md> \"notes\"";
+    let (session, editor, view) = setup_file(cx, "trails.md", original);
+    editor.update(view, |e, cx| {
+        e.set_selection(Selection::caret(ByteOffset(2)), cx);
+        e.show_markdown_source(false, cx);
+    });
+    view.run_until_parked();
+    assert_eq!(row_text(&editor, 0, view), "[Kites][bird] and birds.");
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert_eq!(row_text(&editor, 0, view), "Kites and birds.");
+    editor.update(view, |e, cx| e.edit_link_at_caret(cx));
+    view.read(|cx| {
+        let e = editor.read(cx);
+        assert_eq!(
+            e.snapshot(cx).copy_range(e.selection.range()),
+            "field (2).md"
+        );
+    });
+    view.simulate_input("map.md");
+    view.run_until_parked();
+    assert_eq!(
+        source(&session, view),
+        original.replace("field (2).md", "map.md")
+    );
+    assert_eq!(row_text(&editor, 0, view), "Kites and birds.");
+}
+
+#[gpui::test]
+fn markdown_tables_and_formulas_share_editable_source_positions(cx: &mut TestAppContext) {
+    let original = "A $v^2$ here\n\nName | Area\n---|---\n[Square](map) | $v^2$";
+    let (session, editor, view) = setup_file(cx, "shapes.md", original);
+    view.read(|cx| {
+        let e = editor.read(cx);
+        let row = &e.hit_rows[0];
+        assert_eq!(row.display.text, "A \u{fffc} here");
+        assert!(row.formula_layout.is_some());
+        for index in [2, 5, 6] {
+            assert_eq!(
+                row.closest_display_index(row.position_for_display_index(index).unwrap()),
+                index
+            );
+        }
+        let row = &e.hit_rows[4];
+        let table = row.table_layout.as_ref().unwrap();
+        assert_eq!(table.delimiters().count(), 3);
+        assert!(
+            table
+                .fragments
+                .iter()
+                .any(|f| f.layout.text.as_str() == "Square")
+        );
+        assert!(table.fragments.iter().any(|f| f.formula_layout.is_some()));
+    });
+    editor.update(view, |e, cx| {
+        e.set_selection(
+            Selection::caret(ByteOffset(original.find("---").unwrap() as u64)),
+            cx,
+        );
+        e.show_markdown_source(false, cx);
+    });
+    view.run_until_parked();
+    view.read(|cx| assert!(editor.read(cx).hit_rows[4].table_layout.is_none()));
+    assert_eq!(row_text(&editor, 4, view), "[Square](map) | $v^2$");
+    assert_eq!(source(&session, view), original);
+}
+
+#[gpui::test]
+fn markdown_fences_stay_visible_outside_the_numbered_source_body(cx: &mut TestAppContext) {
+    let (_, editor, view) = setup_file(cx, "sample.md", "Intro\n```txt\none\n\ntwo\n```\nAfter\n");
+    view.read(|cx| {
+        let editor = editor.read(cx);
+        let row = |line| {
+            editor
+                .hit_rows
+                .iter()
+                .find(|row| row.line.0 == line)
+                .unwrap()
+        };
+        let left = row(0).text_origin_x;
+        assert_eq!(row(1).layout.text.as_ref(), "```txt");
+        assert_eq!(row(5).layout.text.as_ref(), "```");
+        assert_eq!(row(1).text_origin_x, left);
+        assert_eq!(row(5).text_origin_x, left);
+        assert_eq!(row(6).text_origin_x, left);
+        for line in 2..5 {
+            assert_eq!(row(line).text_origin_x, row(2).text_origin_x);
+            assert!(row(line).text_origin_x > left);
+        }
+        assert!(editor.source_run_buttons.is_empty());
+        let [button] = editor.source_copy.buttons.as_slice() else {
+            panic!("expected one copy action");
+        };
+        assert!(
+            button.bounds.top() >= row(2).origin_y
+                && button.bounds.bottom() <= row(2).visible_bottom
+        );
+    });
 }

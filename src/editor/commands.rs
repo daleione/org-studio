@@ -1,5 +1,6 @@
 use super::*;
 use crate::components::UiTextExt;
+use crate::document::DocumentFormat;
 use crate::motion::FOLD_MOTION;
 
 impl SemanticEditor {
@@ -550,10 +551,9 @@ impl SemanticEditor {
             }
             super::org_commands::EditorCommandKind::Heading => {
                 self.finish_fold_animation();
-                let previous = self.folds.projection(&path, &snapshot);
                 if self.folds.toggle_heading(&path, &snapshot, context.line.0) {
                     let target = self.folds.projection(&path, &snapshot);
-                    self.animate_fold_layout(previous, target, context.line.0, window, cx);
+                    self.animate_fold_layout(target, context.line.0, window, cx);
                 }
             }
             _ => {
@@ -562,10 +562,9 @@ impl SemanticEditor {
                     return;
                 }
                 self.finish_fold_animation();
-                let previous = self.folds.projection(&path, &snapshot);
                 if self.folds.toggle_block(&path, &snapshot, context.line.0) {
                     let target = self.folds.projection(&path, &snapshot);
-                    self.animate_fold_layout(previous, target, context.line.0, window, cx);
+                    self.animate_fold_layout(target, context.line.0, window, cx);
                 } else {
                     self.replace_selection("\t", EditOrigin::Typing, cx);
                 }
@@ -577,31 +576,29 @@ impl SemanticEditor {
         let Some(animation) = self.fold_animation.take() else {
             return;
         };
-        self.fold_animation_revision = self.fold_animation_revision.wrapping_add(1);
         self.apply_fold_projection(animation.target, animation.anchor);
     }
 
     fn animate_fold_layout(
         &mut self,
-        previous: super::folding::EditorFoldProjection,
         target: super::folding::EditorFoldProjection,
         anchor_line: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if previous == target {
+        let previous = self.display_map.folds();
+        if *previous == target {
             return;
         }
         let anchor = FoldScrollAnchor {
             line: anchor_line,
             viewport_y: self.display_map.line_start_y(anchor_line) - self.scroll_y,
         };
-        self.fold_animation_revision = self.fold_animation_revision.wrapping_add(1);
-        self.minimap.cancel_layout_preparation();
         let newly_hidden =
             super::folding::subtract_ranges(&target.hidden_ranges, &previous.hidden_ranges);
         let newly_visible =
             super::folding::subtract_ranges(&previous.hidden_ranges, &target.hidden_ranges);
+        let target = Arc::new(target);
         let (changed_ranges, collapsing) = match (newly_hidden.is_empty(), newly_visible.is_empty())
         {
             (false, true) => (newly_hidden, true),
@@ -613,12 +610,14 @@ impl SemanticEditor {
             }
         };
 
-        let revision = self.fold_animation_revision;
-        self.fold_markers = Arc::new(target.marker_lines.clone());
-        if !collapsing {
-            self.display_map
-                .set_hidden_ranges(target.hidden_ranges.clone());
+        if collapsing {
+            self.minimap.cancel_layout_preparation();
+            self.minimap.invalidate_raster();
+        } else {
+            self.apply_fold_view(target.clone());
         }
+        self.fold_animation_revision = self.fold_animation_revision.wrapping_add(1);
+        let revision = self.fold_animation_revision;
         self.fold_animation = Some(EditorFoldAnimation {
             revision,
             changed_ranges: changed_ranges.into(),
@@ -629,20 +628,17 @@ impl SemanticEditor {
             progress: 0.0,
         });
         self.restore_fold_scroll(anchor);
-        self.minimap.invalidate_raster();
         self.schedule_fold_animation_frame(revision, window, cx);
         cx.notify();
     }
 
     fn apply_fold_projection(
         &mut self,
-        projection: super::folding::EditorFoldProjection,
+        projection: Arc<super::folding::EditorFoldProjection>,
         anchor: FoldScrollAnchor,
     ) {
-        self.fold_markers = Arc::new(projection.marker_lines);
-        self.display_map.set_hidden_ranges(projection.hidden_ranges);
+        self.apply_fold_view(projection);
         self.restore_fold_scroll(anchor);
-        self.minimap.invalidate_raster();
         self.minimap.note_viewport_changed();
     }
 
@@ -716,11 +712,10 @@ impl SemanticEditor {
             self.replace_selection("\t", EditOrigin::Typing, cx);
         } else {
             self.finish_fold_animation();
-            let previous = self.folds.projection(&path, &snapshot);
             if self.folds.cycle_global(&path, &snapshot) {
                 let target = self.folds.projection(&path, &snapshot);
                 let anchor_line = self.normalize_selection_for_fold(&snapshot, &target);
-                self.animate_fold_layout(previous, target, anchor_line, window, cx);
+                self.animate_fold_layout(target, anchor_line, window, cx);
             }
         }
     }
@@ -733,22 +728,10 @@ impl SemanticEditor {
         let line = snapshot
             .line_index_at(self.selection.head())
             .map_or(0, |line| line.0);
-        if !projection
-            .hidden_ranges
-            .iter()
-            .any(|range| range.contains(&line))
-        {
+        let visible = projection.visible_anchor(line);
+        if visible == line {
             return line;
         }
-        let visible = (0..=line)
-            .rev()
-            .find(|candidate| {
-                !projection
-                    .hidden_ranges
-                    .iter()
-                    .any(|range| range.contains(candidate))
-            })
-            .unwrap_or(0);
         if let Ok(range) = snapshot.line_content_range(LineIndex(visible)) {
             self.selection = Selection::caret(range.end);
             self.sync_selection_utf16(snapshot);
@@ -1107,23 +1090,26 @@ impl SemanticEditor {
 
     fn toggle_checkbox(&mut self, _: &ToggleCheckbox, _: &mut Window, cx: &mut Context<Self>) {
         let snapshot = self.snapshot(cx);
-        if self
-            .session
-            .read(cx)
-            .path()
-            .extension()
-            .and_then(|value| value.to_str())
-            != Some("org")
-        {
-            self.command_feedback = Some("此命令仅适用于 Org 文档".into());
-            cx.notify();
+        if self.is_read_only(cx) {
             return;
         }
+        let Some(format) = DocumentFormat::detect(self.session.read(cx).syntax_path()) else {
+            self.command_feedback = Some("当前行不适用此命令".into());
+            cx.notify();
+            return;
+        };
         let Some(target) = snapshot
             .line_index_at(self.selection.head())
             .ok()
             .and_then(|line| snapshot.line_content_range(line).ok())
             .and_then(|line_range| {
+                if format == DocumentFormat::Markdown {
+                    return snapshot
+                        .markdown_index()
+                        .task_marker(line_range)
+                        .map(|(range, _)| range);
+                }
+
                 let text = snapshot.copy_range(line_range);
                 crate::org_syntax::command::checkbox_token(&text).map(|(token, _)| {
                     ByteRange::new(
@@ -1137,8 +1123,7 @@ impl SemanticEditor {
             cx.notify();
             return;
         };
-        let Some(edits) = crate::org_syntax::command::checkbox_transaction(&snapshot, target)
-        else {
+        let Some(edits) = snapshot.checkbox_edits(format, target) else {
             self.command_feedback = Some("当前行不适用此命令".into());
             cx.notify();
             return;
@@ -1440,6 +1425,9 @@ impl SemanticEditor {
     }
 
     fn keyboard_quit(&mut self, _: &KeyboardQuit, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(range) = self.markdown.dismiss() {
+            self.invalidate_revealed_ranges(&self.snapshot(cx), [range]);
+        }
         self.dismiss_link_editor(cx);
         if self.cancel_table_resize(cx) {
             return;
@@ -1638,15 +1626,14 @@ impl SemanticEditor {
             })
             .map(|row| (row.line.0, row.text_origin_x))
             && event.position.x < text_x
-            && self.fold_markers.contains(&line)
+            && self.has_fold_marker(line)
         {
             let snapshot = self.snapshot(cx);
             let path = self.session.read(cx).syntax_path().to_path_buf();
             self.finish_fold_animation();
-            let previous = self.folds.projection(&path, &snapshot);
             self.folds.expand_at(&path, &snapshot, line);
             let target = self.folds.projection(&path, &snapshot);
-            self.animate_fold_layout(previous, target, line, window, cx);
+            self.animate_fold_layout(target, line, window, cx);
             return;
         }
         self.is_selecting = true;
@@ -2159,13 +2146,7 @@ impl SemanticEditor {
     pub(crate) fn jump_to_source_offset(&mut self, source: ByteOffset, cx: &mut Context<Self>) {
         let snapshot = self.snapshot(cx);
         let line = snapshot.line_of_byte(source);
-        let path = self.session.read(cx).syntax_path();
-        let projection = self
-            .folds
-            .projection_revealing(path, &snapshot, Some(line..line + 1));
-        self.finish_fold_animation();
-        self.display_map.set_hidden_ranges(projection.hidden_ranges);
-        self.fold_markers = std::sync::Arc::new(projection.marker_lines);
+        self.refresh_fold_view(&snapshot, Some(line..line + 1), cx);
         self.scroll_x = 0.;
         self.set_selection(Selection::caret(source), cx);
         self.scroll_to_source_offset(source, cx);
@@ -2182,10 +2163,7 @@ impl SemanticEditor {
         let Ok(line) = snapshot.line_index_at(source) else {
             return false;
         };
-        let line = (0..=line.0)
-            .rev()
-            .find(|line| !self.display_map.is_hidden(*line))
-            .unwrap_or(0);
+        let line = self.display_map.folds().visible_anchor(line.0);
         let viewport_height = self
             .viewport
             .map_or(0.0, |viewport| f32::from(viewport.size.height));
@@ -2197,6 +2175,9 @@ impl SemanticEditor {
     }
 
     pub(super) fn sync_selection_utf16(&mut self, snapshot: &DocumentSnapshot) {
+        if let Some(range) = self.markdown.leave(self.selection.range()) {
+            self.invalidate_revealed_ranges(snapshot, [range]);
+        }
         self.org_table_auto_blank = None;
         let range = self.selection.range();
         let Some(start) = snapshot
@@ -2248,6 +2229,7 @@ impl Render for SemanticEditor {
         let scroll_entity = entity.clone();
         let timestamp_overlay = self.timestamp_overlay(cx);
         let link_editor_overlay = self.link_editor_overlay(cx);
+        let markdown_menu = self.markdown_source_menu(cx);
         let todo_overlay = self.todo_overlay(window, cx);
         let inline_overlay = self.inline_overlay(window, cx);
         let table_overlays = self.table_overlays(window, cx);
@@ -2266,6 +2248,8 @@ impl Render for SemanticEditor {
                 "TodoPicker"
             } else if self.timestamp.popup.is_some() {
                 "TimestampPicker"
+            } else if self.markdown.is_open() {
+                "SemanticEditor MarkdownSource"
             } else {
                 "SemanticEditor"
             })
@@ -2391,6 +2375,7 @@ impl Render for SemanticEditor {
             .child(EditorElement::new(entity))
             .children(timestamp_overlay)
             .children(link_editor_overlay)
+            .children(markdown_menu)
             .children(todo_overlay)
             .children(inline_overlay)
             .children(table_overlays)
@@ -2711,10 +2696,10 @@ mod horizontal_scroll_tests {
         window
             .update(cx, |editor, window, cx| {
                 editor.animate_fold_layout(
-                    super::super::folding::EditorFoldProjection::default(),
                     super::super::folding::EditorFoldProjection {
                         hidden_ranges: std::iter::once(1..3).collect(),
                         marker_lines: HashSet::from([0]),
+                        ..Default::default()
                     },
                     0,
                     window,
@@ -3066,16 +3051,13 @@ mod horizontal_scroll_tests {
                 let previous = super::super::folding::EditorFoldProjection {
                     hidden_ranges: std::iter::once(1..3).collect(),
                     marker_lines: HashSet::from([0]),
+                    ..Default::default()
                 };
-                editor
-                    .display_map
-                    .set_hidden_ranges(previous.hidden_ranges.clone());
-                editor.fold_markers = Arc::new(previous.marker_lines.clone());
+                editor.apply_fold_view(Arc::new(previous));
                 let collapsed_height = editor.display_map.total_height();
                 let collapsed_lines = editor.display_map.visible_line_count() as f32;
 
                 editor.animate_fold_layout(
-                    previous,
                     super::super::folding::EditorFoldProjection::default(),
                     0,
                     window,

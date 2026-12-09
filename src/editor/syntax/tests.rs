@@ -47,7 +47,6 @@ fn run_at(runs: &[TextRun], offset: usize) -> &TextRun {
 fn line_style(text: &str, context: &mut CodeContext) -> EditorLineStyle {
     let todo = heading_todo_span(Language::Org, text, context);
     let block_before = context.block_kind.clone();
-    let block_body_line_before = context.block_body_line;
     let id = classify_line(Language::Org, text, context);
     EditorLineStyle {
         source_range: ByteRange::new(0, text.len() as u64),
@@ -57,7 +56,6 @@ fn line_style(text: &str, context: &mut CodeContext) -> EditorLineStyle {
             id,
             block_before,
             context.block_kind.clone(),
-            block_body_line_before,
             context.block_body_line,
         ),
         todo,

@@ -3,7 +3,10 @@
 use std::{ops::Range, path::Path};
 
 use crate::{
-    document::{DocumentFormat, TextProjection},
+    document::{
+        ByteRange, DocumentFormat, DocumentSnapshot, Revision, RevisionDelta, TextProjection,
+        TextSnapshot,
+    },
     org_semantic::display::{
         InlineDisplayContext, OrgDisplayOptions, OrgHeadingStyle, inline_edits,
     },
@@ -31,6 +34,106 @@ impl DisplayOverrides {
     }
 }
 
+#[derive(Default)]
+pub(super) struct MarkdownEditing {
+    previous: Option<DocumentSnapshot>,
+    local: Option<(ByteRange, bool)>,
+    pub(super) full_source: bool,
+    pub(super) menu: Option<gpui::Point<gpui::Pixels>>,
+}
+
+impl MarkdownEditing {
+    pub(super) fn new(path: &Path, snapshot: &DocumentSnapshot) -> Self {
+        Self {
+            previous: (DocumentFormat::detect(path) == Some(DocumentFormat::Markdown))
+                .then(|| snapshot.clone()),
+            ..Default::default()
+        }
+    }
+    pub(super) fn update(
+        &mut self,
+        path: &Path,
+        after: &DocumentSnapshot,
+        delta: Option<&RevisionDelta>,
+        selection_revision: Revision,
+        selection: ByteRange,
+    ) {
+        if delta.is_none() || self.previous.is_none() {
+            let full_source = self.full_source;
+            *self = Self::new(path, after);
+            self.full_source = full_source && self.is_markdown();
+            return;
+        }
+        let Some(before) = self.previous.replace(after.clone()) else {
+            return;
+        };
+        self.menu = None;
+        let Some(delta) =
+            delta.filter(|d| d.before == before.revision() && d.after == after.revision())
+        else {
+            self.local = None;
+            return;
+        };
+        let active = self.local.take();
+        let [edit] = delta.edits.as_ref() else {
+            return;
+        };
+        if let Some((range, manual)) = active
+            && (edit.old.end < range.start || edit.old.start > range.end)
+        {
+            self.local = delta
+                .map_range(before.revision_range(range))
+                .ok()
+                .map(|r| (r.range, manual));
+            return;
+        }
+        if selection_revision != after.revision() {
+            return;
+        }
+        let candidate = active.or_else(|| {
+            if edit.old.is_empty() {
+                return None;
+            }
+            before
+                .markdown_index()
+                .structure(edit.old, true)
+                .map(|r| (r, false))
+        });
+        if let Some((mut range, manual)) = candidate
+            && range.start <= edit.old.start
+            && edit.old.end <= range.end
+        {
+            range.end.0 = range.end.0 - edit.old.len() + edit.new_len;
+            if !range.is_empty()
+                && selection.start <= range.end
+                && selection.end >= range.start
+                && (manual || !after.markdown_index().exact(range))
+            {
+                self.local = Some((range, manual));
+            }
+        }
+    }
+    pub(super) fn leave(&mut self, selection: ByteRange) -> Option<ByteRange> {
+        if self
+            .local
+            .is_some_and(|(r, _)| selection.end < r.start || selection.start > r.end)
+        {
+            return self.local.take().map(|(range, _)| range);
+        }
+        None
+    }
+    pub(super) fn dismiss(&mut self) -> Option<ByteRange> {
+        self.menu = None;
+        self.local.take().map(|(range, _)| range)
+    }
+    pub(super) fn is_markdown(&self) -> bool {
+        self.previous.is_some()
+    }
+    pub(super) fn is_open(&self) -> bool {
+        self.local.is_some() || self.menu.is_some()
+    }
+}
+
 impl super::SemanticEditor {
     pub(super) fn source_reveals(&self) -> impl Iterator<Item = crate::document::ByteRange> {
         self.marked
@@ -38,6 +141,107 @@ impl super::SemanticEditor {
             .map(|range| range.bytes)
             .into_iter()
             .chain(self.search_current)
+            .chain(self.markdown.local.map(|(r, _)| r))
+            .chain(
+                self.markdown
+                    .full_source
+                    .then_some(ByteRange::new(0, u64::MAX)),
+            )
+    }
+    pub(super) fn markdown_source_menu(
+        &self,
+        cx: &gpui::Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        use gpui::{MouseButton, div, prelude::*, px};
+        let position = self.markdown.menu?;
+        let theme = crate::theme::current_theme();
+        let mut menu = div()
+            .id("markdown-source-menu")
+            .occlude()
+            .bg(gpui::rgb(theme.background))
+            .border_1()
+            .border_color(gpui::rgb(theme.foreground_dim))
+            .rounded_md()
+            .py_1()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.markdown.menu = None;
+                cx.notify();
+            }));
+        let snapshot = self.snapshot(cx);
+        if !self.is_read_only(cx) && snapshot.markdown_index().is_link(self.selection.range()) {
+            menu = menu.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .cursor_pointer()
+                    .child(self.ui_language.text("link.edit"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.markdown.menu = None;
+                            this.edit_link_at_caret(cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+            );
+        }
+        for (whole, key) in [
+            (false, "display.markdown_local"),
+            (true, "display.markdown_full"),
+        ] {
+            menu = menu.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .cursor_pointer()
+                    .child(self.ui_language.text(key))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.show_markdown_source(whole, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+            );
+        }
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(10)
+            .into_any_element(),
+        )
+    }
+    pub(crate) fn markdown_source_is_open(&self) -> bool {
+        self.markdown.is_open()
+    }
+    pub(super) fn reveal_markdown_range(&mut self, range: ByteRange, cx: &mut gpui::Context<Self>) {
+        self.markdown.local = Some((range, true));
+        self.invalidate_display_layout();
+        cx.notify();
+    }
+
+    pub(crate) fn show_markdown_source(&mut self, whole: bool, cx: &mut gpui::Context<Self>) {
+        if self.markdown.previous.is_none() {
+            return;
+        }
+        self.finish_composition(cx);
+        self.markdown.menu = None;
+        let snapshot = self.snapshot(cx);
+        if whole {
+            self.markdown.full_source = !self.markdown.full_source;
+            self.markdown.local = None;
+        } else {
+            self.markdown.local = snapshot
+                .markdown_index()
+                .structure(self.selection.range(), false)
+                .map(|r| (r, true));
+        }
+        self.invalidate_display_layout();
+        cx.notify();
     }
     pub(crate) fn toggle_org_display(
         &mut self,
@@ -98,6 +302,10 @@ impl super::SemanticEditor {
         {
             return;
         }
+        self.invalidate_display_layout();
+    }
+
+    fn invalidate_display_layout(&mut self) {
         let anchor = self.display_map.line_at_y(self.scroll_y);
         let fraction = ((self.scroll_y - self.display_map.line_start_y(anchor))
             / self.display_map.line_height_px(anchor).max(1.0))
@@ -156,7 +364,16 @@ impl super::SemanticEditor {
                 &reveal,
             )
         } else {
-            project_line(path, &display.text, style, options, &reveal).into_projection()
+            present_row(
+                path,
+                snapshot,
+                source.visible_range.start,
+                &display,
+                style,
+                options,
+                &self.source_reveals().collect::<Vec<_>>(),
+            )
+            .into_projection()
         };
         display = display.then(projection);
         Some((source.visible_range, display))
@@ -241,7 +458,8 @@ pub(super) fn local_reveals(
 /// Renderers apply both together; navigation only needs the source mapping.
 pub(super) struct LinePresentation {
     projection: TextProjection,
-    marker_span: Option<EditorSemanticSpan>,
+    marker_spans: Vec<EditorSemanticSpan>,
+    pub(super) objects: Vec<crate::math::FormulaObject>,
 }
 
 impl LinePresentation {
@@ -252,7 +470,7 @@ impl LinePresentation {
             }
             spans.retain(|span| !span.bytes.is_empty());
         }
-        if let Some(mut span) = self.marker_span {
+        for mut span in self.marker_spans {
             span.bytes = self.projection.display_range(span.bytes);
             spans.push(span);
         }
@@ -261,6 +479,89 @@ impl LinePresentation {
 
     pub(super) fn into_projection(self) -> TextProjection {
         self.projection
+    }
+}
+
+/// Applies document semantics in the coordinates of a possibly clipped, tab-expanded row.
+pub(super) fn present_row(
+    path: &Path,
+    snapshot: &crate::document::DocumentSnapshot,
+    start: crate::document::ByteOffset,
+    display: &TextProjection,
+    style: &EditorLineStyle,
+    options: OrgDisplayOptions,
+    reveals: &[crate::document::ByteRange],
+) -> LinePresentation {
+    if DocumentFormat::detect(path) != Some(DocumentFormat::Markdown) {
+        let range = crate::document::ByteRange::new(
+            start.0,
+            start.0 + display.display_to_source(display.text.len()) as u64,
+        );
+        let local = local_reveals(display, range, reveals.iter().copied());
+        return project_line(path, &display.text, style, options, &local);
+    }
+    use super::syntax::{EditorColorToken, EditorSemanticSpan};
+    use crate::document::markdown::MarkdownFace;
+    let mut marker_spans = Vec::new();
+    let mut objects = Vec::new();
+    let projection = snapshot
+        .markdown_index()
+        .project(start, display, reveals, |bytes, face| {
+            let mut span = EditorSemanticSpan {
+                bytes,
+                ..Default::default()
+            };
+            match face {
+                MarkdownFace::Bold => span.weight = Some(gpui::FontWeight::BOLD),
+                MarkdownFace::Italic => span.italic = true,
+                MarkdownFace::Strike => span.strikethrough = true,
+                MarkdownFace::TaskMarker(checked) => {
+                    span.color = Some(if *checked {
+                        EditorColorToken::Done
+                    } else {
+                        EditorColorToken::Todo
+                    });
+                }
+                MarkdownFace::Code => span.color = Some(EditorColorToken::InlineCode),
+                MarkdownFace::Math(formula) => {
+                    let key = super::formulas::key(formula);
+                    if let Some(rendered) = crate::math::cached_formula(&key) {
+                        objects.push(crate::math::FormulaObject {
+                            range: span.bytes.clone(),
+                            display: formula.mode == crate::org_syntax::math::MathMode::Display,
+                            rendered,
+                        });
+                        return true;
+                    }
+                    span.color = Some(EditorColorToken::Constant);
+                }
+                MarkdownFace::Footnote(reference) => {
+                    span.color = Some(EditorColorToken::LinkInternal);
+                    span.link = Some(crate::links::LinkInfo {
+                        kind: crate::links::LinkKind::Internal,
+                        raw: reference.as_str().into(),
+                    });
+                }
+                MarkdownFace::Link(target) | MarkdownFace::Image(target) => {
+                    let info = crate::links::classify(target, crate::links::LinkFormat::Markdown);
+                    span.color = Some(super::syntax::link_color_token(&info.kind));
+                    span.underline = true;
+                    span.link = Some(info);
+                }
+                _ => return false,
+            }
+            marker_spans.push(span);
+            false
+        });
+    for obj in &mut objects {
+        obj.range = projection.display_range(obj.range.clone());
+    }
+    objects.retain(|obj| projection.text.get(obj.range.clone()) == Some("\u{fffc}"));
+    objects.sort_by_key(|obj| obj.range.start);
+    LinePresentation {
+        objects,
+        projection,
+        marker_spans,
     }
 }
 
@@ -281,7 +582,8 @@ pub(super) fn project_line(
     {
         return LinePresentation {
             projection: TextProjection::new(text),
-            marker_span: None,
+            marker_spans: Vec::new(),
+            objects: Vec::new(),
         };
     }
     if style.id == EditorStyleId::Comment {
@@ -336,7 +638,8 @@ pub(super) fn project_line(
     ));
     LinePresentation {
         projection: TextProjection::new(text).replace(edits),
-        marker_span,
+        marker_spans: marker_span.into_iter().collect(),
+        objects: Vec::new(),
     }
 }
 

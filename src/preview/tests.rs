@@ -1932,7 +1932,8 @@ fn finish_fold_animation<V: gpui::Render + 'static>(
     window: &gpui::WindowHandle<V>,
     cx: &mut gpui::TestAppContext,
 ) {
-    std::thread::sleep(super::LOCAL_FOLD_ANIMATION_DURATION + std::time::Duration::from_millis(20));
+    cx.executor()
+        .advance_clock(super::LOCAL_FOLD_ANIMATION_DURATION);
     assert!(simulate_next_frame(window, cx) > 0);
     assert!(simulate_next_frame(window, cx) > 0);
 }
@@ -3109,7 +3110,8 @@ fn measured_fold_travel_renders_through_real_list_animation_frames(cx: &mut gpui
     cx.run_until_parked();
     // Even if preparing the first Shell frame exceeds the whole nominal duration, animation
     // time starts only after that frame is presented.
-    std::thread::sleep(super::LOCAL_FOLD_ANIMATION_DURATION + std::time::Duration::from_millis(20));
+    cx.executor()
+        .advance_clock(super::LOCAL_FOLD_ANIMATION_DURATION);
     assert!(simulate_next_frame(&window, cx) > 0);
     let first_gap = window
         .update(cx, |app, _, cx| {
@@ -3138,7 +3140,8 @@ fn measured_fold_travel_renders_through_real_list_animation_frames(cx: &mut gpui
             f32::from(peer.top() - heading.bottom())
         })
         .unwrap();
-    std::thread::sleep(super::LOCAL_FOLD_ANIMATION_DURATION / 3);
+    cx.executor()
+        .advance_clock(super::LOCAL_FOLD_ANIMATION_DURATION / 3);
     assert!(simulate_next_frame(&window, cx) > 0);
     let later_gap = window
         .update(cx, |app, _, cx| {
@@ -3268,7 +3271,8 @@ fn measured_fold_travel_renders_through_real_list_animation_frames(cx: &mut gpui
             f32::from(peer.top() - heading.bottom())
         })
         .unwrap();
-    std::thread::sleep(super::LOCAL_FOLD_ANIMATION_DURATION / 3);
+    cx.executor()
+        .advance_clock(super::LOCAL_FOLD_ANIMATION_DURATION / 3);
     assert!(simulate_next_frame(&window, cx) > 0);
     let later_gap = window
         .update(cx, |app, _, cx| {
@@ -3392,7 +3396,8 @@ fn measured_fold_travel_renders_through_real_list_animation_frames(cx: &mut gpui
             assert!(f32::from(second_shell.size.height).abs() < 0.01);
         })
         .unwrap();
-    std::thread::sleep(super::LOCAL_FOLD_ANIMATION_DURATION / 3);
+    cx.executor()
+        .advance_clock(super::LOCAL_FOLD_ANIMATION_DURATION / 3);
     assert!(simulate_next_frame(&window, cx) > 0);
     window
         .update(cx, |app, _, cx| {

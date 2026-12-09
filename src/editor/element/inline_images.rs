@@ -37,10 +37,7 @@ pub(super) fn resolve_inline_images(
     let inline_image_candidates = {
         let editor = host.read(cx);
         let document_path = editor.session.read(cx).syntax_path().to_path_buf();
-        if crate::document::DocumentFormat::from_path(&document_path)
-            == crate::document::DocumentFormat::Org
-            && crate::syntax_highlighting::language_for_path(&document_path).is_none()
-        {
+        if crate::syntax_highlighting::language_for_path(&document_path).is_none() {
             let visible_lines = editor.animated_visible_line_range(
                 snapshot,
                 editor.scroll_y,
@@ -57,8 +54,13 @@ pub(super) fn resolve_inline_images(
                         return None;
                     }
                     let text = snapshot.copy_range(range);
-                    let target = crate::org_syntax::standalone_image_path(&text)?;
-                    let path = crate::preview::resolve_image_path(&document_path, target);
+                    let path = crate::editor::minimap_media::image_path(
+                        &document_path,
+                        snapshot,
+                        range,
+                        &text,
+                        editor.source_reveals(),
+                    )?;
                     let cached = editor.cached_inline_image_render(&path);
                     let spec = editor.inline_image_attribute_spec(snapshot, range.start);
                     if let Some((_, dimensions)) = &cached {

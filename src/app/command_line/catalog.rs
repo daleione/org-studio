@@ -323,11 +323,14 @@ pub(super) fn entries(commands: &CommandRegistry, context: CatalogContext) -> Ve
             (input == "save").then_some("w"),
         ))
     });
-    let org = crate::command::ORG_EDITOR_COMMANDS
+    let display_commands = match format {
+        Some(DocumentFormat::Org) => crate::command::ORG_EDITOR_COMMANDS,
+        Some(DocumentFormat::Markdown) => crate::command::MARKDOWN_EDITOR_COMMANDS,
+        None => &[],
+    };
+    let display = display_commands
         .iter()
-        .filter(|spec| {
-            format == Some(DocumentFormat::Org) && editing && (!read_only || !spec.edits_source())
-        })
+        .filter(|spec| editing && (!read_only || !spec.edits_source()))
         .filter_map(|spec| {
             let descriptor = commands.descriptor(commands.key(spec.name)?)?;
             let input = spec.aliases[0];
@@ -349,7 +352,7 @@ pub(super) fn entries(commands: &CommandRegistry, context: CatalogContext) -> Ve
                 [],
             ))
         });
-    let mut entries: Vec<_> = standard.chain(org).collect();
+    let mut entries: Vec<_> = standard.chain(display).collect();
     if let Some(descriptor) = commands
         .key(TABLE_STYLE_COMMAND)
         .and_then(|key| commands.descriptor(key))
@@ -510,6 +513,7 @@ pub(super) fn validate(query: &str) -> Result<(), &'static str> {
         .any(|spec| command == spec.name || command == spec.alias)
         || crate::command::ORG_EDITOR_COMMANDS
             .iter()
+            .chain(crate::command::MARKDOWN_EDITOR_COMMANDS)
             .any(|spec| command == spec.name || spec.aliases.contains(&command))
         || matches!(
             command,

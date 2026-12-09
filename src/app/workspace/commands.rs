@@ -46,6 +46,7 @@ impl WorkspaceWindow {
                     .is_some_and(|editor| {
                         editor.read(cx).table_menu_is_open()
                             || editor.read(cx).link_editor_is_open()
+                            || editor.read(cx).markdown_source_is_open()
                     })
                 || workspace.buffers.panel.is_some()
                 || workspace.keyboard.pending_keys().is_some()
@@ -341,6 +342,11 @@ impl WorkspaceWindow {
             CommandImplementation::Builtin(BuiltinCommand::EditLinkAt) => {
                 if let Some(editor) = self.editor(self.document_workspace.active_pane) {
                     editor.update(cx, |editor, cx| editor.edit_link_at_caret(cx));
+                }
+            }
+            CommandImplementation::Builtin(BuiltinCommand::MarkdownSource { whole }) => {
+                if let Some(editor) = self.editor(self.document_workspace.active_pane) {
+                    editor.update(cx, |e, cx| e.show_markdown_source(whole, cx));
                 }
             }
             CommandImplementation::Builtin(BuiltinCommand::ToggleOrgDisplay(feature)) => {

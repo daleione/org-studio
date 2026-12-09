@@ -53,6 +53,7 @@ pub(super) fn build_frame(
     );
     let generated = host.read(cx).generated_highlights.is_some();
     crate::editor::plot::prepare(host, &snapshot, wrap_width, bounds, cx);
+    crate::editor::formulas::prepare(host, &snapshot, bounds, cx);
     let inline_images = resolve_inline_images(host, &snapshot, bounds, wrap_width, window, cx);
     let editor = host.read(cx);
     let editor_focused = editor.focus_handle.is_focused(window);
@@ -229,8 +230,14 @@ pub(super) fn build_frame(
         &style,
         window,
     );
-    let source_copy_buttons =
-        prepare_copy_buttons(&rows, &chrome, &snapshot, copy_feedback, window);
+    let source_copy_buttons = prepare_copy_buttons(
+        &rows,
+        &chrome,
+        &snapshot,
+        &editor_path,
+        copy_feedback,
+        window,
+    );
     let block_backgrounds = chrome.backgrounds;
     let block_left = chrome.left;
     let (plots, plot_output_errors) = super::plots::prepaint(

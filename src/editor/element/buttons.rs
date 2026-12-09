@@ -18,10 +18,6 @@ fn action_source_offset(
             .line_range(LineIndex(row.hit.line.0.checked_sub(1)?))
             .ok()
             .map(|range| range.start)
-    } else if block.kind == syntax::EditorBlockKind::MarkdownFence
-        && block.edge == syntax::EditorBlockEdge::Open
-    {
-        Some(row.hit.range.start)
     } else {
         None
     }
@@ -55,10 +51,9 @@ pub(super) fn prepare_run_buttons(
             if row.animation_clip_y.is_some() {
                 return None;
             }
-            let body = row
-                .block
-                .as_ref()
-                .is_some_and(syntax::EditorBlockDecoration::is_first_source_body_line);
+            let body = row.block.as_ref().is_some_and(|block| {
+                block.kind == syntax::EditorBlockKind::Source && block.is_first_source_body_line()
+            });
             let folded_source = row.folded
                 && row.block.as_ref().is_some_and(|block| {
                     block.kind == syntax::EditorBlockKind::Source
@@ -226,43 +221,26 @@ fn formula_has_table(snapshot: &crate::document::DocumentSnapshot, line: LineInd
     false
 }
 
-// A truly empty or manually folded Org block has no visible first body
-// line. Retain its existing copy entry on the declaration in that case.
-fn declaration_copy_fallback(row: &PaintRow, snapshot: &crate::document::DocumentSnapshot) -> bool {
-    row.block.as_ref().is_some_and(|block| {
-        block.kind == syntax::EditorBlockKind::Source
-            && block.edge == syntax::EditorBlockEdge::Open
-            && (row.folded
-                || snapshot
-                    .line_content_range(LineIndex(row.hit.line.0 + 1))
-                    .ok()
-                    .is_none_or(|range| {
-                        snapshot
-                            .copy_range(range)
-                            .trim()
-                            .eq_ignore_ascii_case("#+end_src")
-                    }))
-    })
-}
-
-/// Copies from the first Org body line or the opening Markdown fence.
+/// Folded and empty source blocks keep their copy action on the opening declaration.
 pub(super) fn prepare_copy_buttons(
     rows: &[PaintRow],
     chrome: &BlockChrome,
     snapshot: &crate::document::DocumentSnapshot,
+    path: &std::path::Path,
     feedback: Option<(crate::document::Revision, crate::document::ByteOffset)>,
     window: &mut Window,
 ) -> Vec<crate::editor::source_copy::CopyButtonPaint> {
     let revision = snapshot.revision();
     rows.iter()
         .filter_map(|row| {
-            let fallback = declaration_copy_fallback(row, snapshot);
+            let fallback = row.block.as_ref().is_some_and(|block| {
+                block.kind.is_source()
+                    && block.edge == syntax::EditorBlockEdge::Open
+                    && (row.folded
+                        || syntax::source_block_has_no_body(snapshot, path, row.hit.line))
+            });
             let source_offset = action_source_offset(row, snapshot)
                 .or_else(|| fallback.then_some(row.hit.range.start))?;
-            let org_source = row
-                .block
-                .as_ref()
-                .is_some_and(|block| block.kind == syntax::EditorBlockKind::Source);
             let block_right = chrome.content_right - px(BLOCK_RIGHT_INSET);
             let right =
                 block_right.min(chrome.viewport.right()) - px(SOURCE_COPY_BUTTON_RIGHT_INSET);
@@ -277,21 +255,14 @@ pub(super) fn prepare_copy_buttons(
             } else {
                 block_bounds_for_row(row, chrome)?
             };
-            let margin = px(if org_source { 1.0 } else { 5.0 });
-            let height = if org_source {
-                px(SOURCE_COPY_BUTTON_SIZE).min(row.hit.line_height - px(2.0))
-            } else {
-                px(SOURCE_COPY_BUTTON_SIZE)
-            }
-            .min(block.size.height - margin * 2.0);
+            let margin = px(1.0);
+            let height = px(SOURCE_COPY_BUTTON_SIZE)
+                .min(row.hit.line_height - margin * 2.0)
+                .min(block.size.height - margin * 2.0);
             if height < px(14.) {
                 return None;
             }
-            let width = if org_source {
-                height
-            } else {
-                px(SOURCE_COPY_BUTTON_SIZE)
-            };
+            let width = height;
             let left = right - width;
             if left < chrome.viewport.left() {
                 return None;

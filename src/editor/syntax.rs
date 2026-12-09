@@ -23,9 +23,12 @@ pub(super) use style::{
 };
 
 pub(super) use spans::{
-    EditorColorToken, EditorSemanticSpan, apply_swatch_text, emphasize_inline_delimiters,
-    link_accent, org_tag_ranges, runs_from_spans, semantic_spans, semantic_spans_for_row,
+    EditorColorToken, EditorSemanticSpan, apply_swatch_text, base_table_spans,
+    emphasize_inline_delimiters, link_accent, link_color_token, org_tag_ranges, runs_from_spans,
 };
+
+#[cfg(test)]
+pub(super) use spans::semantic_spans;
 
 const MAX_CLASSIFICATION_BYTES: u64 = 4 * 1024;
 const CONTEXT_CHECKPOINT_LINES: u64 = 256;
@@ -580,8 +583,23 @@ fn append_styles(
         let text = classification_text(snapshot, source_range);
         let todo = heading_todo_span(language, &text, &code);
         let block_before = code.block_kind.clone();
-        let block_body_line_before = code.block_body_line;
-        let id = classify_line(language, &text, &mut code);
+        let mut id = classify_line(language, &text, &mut code);
+        if language == Language::Markdown
+            && !matches!(id, EditorStyleId::Code | EditorStyleId::CodeBoundary)
+        {
+            use crate::document::markdown::MarkdownFace;
+            id = match snapshot
+                .markdown_index()
+                .block_face(source_range)
+                .map(|(_, face)| face)
+            {
+                Some(MarkdownFace::Heading(level)) => EditorStyleId::Heading(*level),
+                Some(MarkdownFace::Table) => EditorStyleId::Table,
+                Some(MarkdownFace::IndentedCode) => EditorStyleId::Code,
+                _ if matches!(id, EditorStyleId::Heading(_)) => EditorStyleId::Plain,
+                _ => id,
+            };
+        }
         styles.insert(
             line,
             EditorLineStyle {
@@ -594,7 +612,6 @@ fn append_styles(
                     id,
                     block_before,
                     code.block_kind.clone(),
-                    block_body_line_before,
                     code.block_body_line,
                 ),
                 todo,
@@ -688,10 +705,46 @@ pub(super) fn source_block_body(
     path: &Path,
     opener: ByteOffset,
 ) -> Option<ByteRange> {
-    let mut lines = LineCursor::within(snapshot, ByteRange::new(opener.0, snapshot.len_bytes()))?;
+    source_body_in(
+        snapshot,
+        language(path),
+        ByteRange::new(opener.0, snapshot.len_bytes()),
+    )
+}
+
+/// The copy action only needs the opening and following line to locate an empty block.
+pub(super) fn source_block_has_no_body(
+    snapshot: &DocumentSnapshot,
+    path: &Path,
+    opener: LineIndex,
+) -> bool {
+    let Ok(next) = snapshot.line_range(LineIndex(opener.0 + 1)) else {
+        return true;
+    };
+    if next.is_empty() {
+        // The final editable row after a newline can host the body action.
+        return false;
+    }
+    let start = snapshot
+        .line_range(opener)
+        .expect("painted opening line")
+        .start;
+    source_body_in(
+        snapshot,
+        language(path),
+        ByteRange::new(start.0, next.end.0),
+    )
+    .is_some_and(|body| body.is_empty())
+}
+
+fn source_body_in(
+    snapshot: &DocumentSnapshot,
+    language: Language,
+    range: ByteRange,
+) -> Option<ByteRange> {
+    let mut lines = LineCursor::within(snapshot, range)?;
     let opening = lines.next_line()?;
     let start = opening.range.end.0;
-    let language = language(path);
     let mut context = CodeContext::default();
     code_boundary(language, &opening.text, &mut context);
     if !matches!(
@@ -705,7 +758,7 @@ pub(super) fn source_block_body(
             return Some(ByteRange::new(start, line.range.start.0));
         }
     }
-    Some(ByteRange::new(start, snapshot.len_bytes()))
+    Some(ByteRange::new(start, range.end.0))
 }
 
 fn classify_line(language: Language, text: &str, code: &mut CodeContext) -> EditorStyleId {
@@ -859,7 +912,6 @@ fn block_decoration(
     style: EditorStyleId,
     before: Option<EditorBlockKind>,
     after: Option<EditorBlockKind>,
-    block_body_line_before: u64,
     block_body_line: u64,
 ) -> Option<EditorBlockDecoration> {
     match style {
@@ -872,7 +924,7 @@ fn block_decoration(
             (Some(kind), None) => Some(EditorBlockDecoration {
                 kind,
                 edge: EditorBlockEdge::Close,
-                body_line: Some(block_body_line_before.saturating_add(1)),
+                body_line: None,
             }),
             _ => None,
         },

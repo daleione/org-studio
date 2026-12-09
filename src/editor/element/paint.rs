@@ -246,6 +246,8 @@ pub(super) fn paint_frame(
                             );
                             let _ =
                                 frame.paint_image(preview.bounds, preview.image.clone(), window);
+                        } else if let Some(layout) = &row.hit.formula_layout {
+                            layout.paint(window, cx);
                         } else if let Some(table) = &row.hit.table_layout {
                             super::table::paint_table_row(table, &row.hit, theme, window, cx);
                         } else {

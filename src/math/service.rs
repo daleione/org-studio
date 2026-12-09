@@ -12,6 +12,7 @@ const BATCH_SIZE: usize = 24;
 #[derive(Debug)]
 pub(crate) struct RenderedFormula {
     pub(crate) image: Arc<RenderImage>,
+    pub(crate) font_size: f32,
     pub(crate) width: f32,
     pub(crate) height: f32,
     pub(crate) baseline: f32,
@@ -189,7 +190,8 @@ impl MathService {
                     let _span = tracing::info_span!("math.compile_batch").entered();
                     let results = render_batch(crate::typst_runtime::shared_engine(), &keys)
                         .into_iter()
-                        .map(|result| {
+                        .zip(&keys)
+                        .map(|(result, key)| {
                             result
                                 .and_then(|fragment| {
                                     let image = renderer
@@ -198,6 +200,7 @@ impl MathService {
                                     // Typst uses 72 points/inch; the text system uses 96 logical pixels/inch.
                                     Ok(Arc::new(RenderedFormula {
                                         image,
+                                        font_size: key.style.font_size(),
                                         width: fragment.width / 0.75,
                                         height: fragment.height / 0.75,
                                         baseline: fragment.baseline / 0.75,

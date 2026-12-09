@@ -1,5 +1,6 @@
 //! Immutable application paint data in the document's original coordinate space.
 //! Only public GPUI layout/paint APIs are used; no window pixels or Scene access.
+pub(crate) mod inline;
 use gpui::{
     AnyElement, App, Background, Bounds, BoxShadow, ContentMask, Corners, Edges, Element,
     ElementId, Fill, GlobalElementId, HighlightStyle, Hitbox, Hsla, ImageSource, Img,

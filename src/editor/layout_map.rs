@@ -3,6 +3,9 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 use crate::document::{ByteOffset, ByteRange, DocumentSnapshot, LineIndex, TextSnapshot};
 use unicode_width::UnicodeWidthChar;
 
+use super::folding::{EditorFoldProjection, HeadingEdge};
+use super::syntax::BlockMetrics;
+
 const DEFAULT_MAX_SHAPED_LINE_BYTES: usize = 64 * 1024;
 const CARET_CONTEXT_BYTES: u64 = 64;
 const DEFAULT_TAB_SIZE: usize = 4;
@@ -50,7 +53,9 @@ pub(super) struct EditorLayoutMap {
     measured_wrap_starts: HashMap<u64, Arc<[u32]>>,
     trailing_heights: std::collections::BTreeMap<u64, f32>,
     height_fenwick: Vec<i64>,
-    hidden_ranges: Vec<(Range<u64>, u64)>,
+    folds: Arc<EditorFoldProjection>,
+    /// For each hidden range: the next visible ordinal and total lines hidden through its end.
+    fold_offsets: Arc<[(u64, u64)]>,
 }
 
 impl Default for EditorLayoutMap {
@@ -67,7 +72,8 @@ impl Default for EditorLayoutMap {
             measured_wrap_starts: HashMap::new(),
             trailing_heights: Default::default(),
             height_fenwick: vec![0],
-            hidden_ranges: Vec::new(),
+            folds: Arc::default(),
+            fold_offsets: Arc::default(),
         }
     }
 }
@@ -109,39 +115,20 @@ impl EditorLayoutMap {
     }
 
     pub(super) fn visible_line_count(&self) -> u64 {
-        self.line_count.saturating_sub(
-            self.hidden_ranges
-                .last()
-                .map_or(0, |(_, cumulative)| *cumulative),
-        )
+        self.visible_ordinal_for_line(self.line_count)
     }
 
     pub(super) fn visible_ordinal_for_line(&self, line: u64) -> u64 {
-        line.min(self.line_count)
-            .saturating_sub(self.hidden_before(line.min(self.line_count)))
+        let line = line.min(self.line_count);
+        line - self.hidden_before(line)
     }
 
     pub(super) fn source_line_for_visible_ordinal(&self, ordinal: u64) -> Option<u64> {
-        let visible_count = self.visible_line_count();
-        if visible_count == 0 {
-            return None;
-        }
-        let target = ordinal.min(visible_count - 1);
-        let (mut low, mut high) = (0, self.line_count);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if self.visible_ordinal_for_line(middle) < target {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        self.hidden_ranges
-            .iter()
-            .find(|(range, _)| range.contains(&low))
-            .map_or(Some(low), |(range, _)| {
-                (range.end < self.line_count).then_some(range.end)
-            })
+        let target = ordinal.min(self.visible_line_count().checked_sub(1)?);
+        let count = self
+            .fold_offsets
+            .partition_point(|&(visible, _)| visible <= target);
+        Some(target + self.hidden_total(count))
     }
 
     pub(super) fn set_soft_wrap(&mut self, soft_wrap: bool) -> bool {
@@ -223,55 +210,94 @@ impl EditorLayoutMap {
         self.clear_layout();
     }
 
-    pub(super) fn set_hidden_ranges(&mut self, ranges: Vec<Range<u64>>) -> bool {
-        let mut hidden = 0;
-        let hidden_ranges = ranges
-            .into_iter()
-            .filter(|range| range.start < range.end)
-            .map(|range| {
-                hidden += range.end - range.start;
-                (range, hidden)
-            })
-            .collect::<Vec<_>>();
-        if self.hidden_ranges == hidden_ranges {
+    pub(super) fn row_metrics(
+        &self,
+        line: u64,
+        mut metrics: BlockMetrics,
+        scale: f32,
+    ) -> BlockMetrics {
+        if metrics.before != 0.0
+            && self
+                .folds
+                .compact_edges
+                .contains(&HeadingEdge::Before(line))
+        {
+            metrics.before = 0.0;
+        }
+        if metrics.after != 0.0 && self.folds.compact_edges.contains(&HeadingEdge::After(line)) {
+            metrics.after = 0.0;
+        }
+        metrics.scaled(scale)
+    }
+
+    pub(super) fn folds(&self) -> &EditorFoldProjection {
+        &self.folds
+    }
+
+    pub(super) fn set_fold_layout(&mut self, projection: Arc<EditorFoldProjection>) -> bool {
+        if self.folds == projection {
             return false;
         }
-        self.hidden_ranges = hidden_ranges;
+        // The wraps are still valid; only heights with a changed margin are stale.
+        for edge in self
+            .folds
+            .compact_edges
+            .symmetric_difference(&projection.compact_edges)
+        {
+            let &(HeadingEdge::Before(line) | HeadingEdge::After(line)) = edge;
+            if let Some(heights) = self.measured_heights.get_mut(&(line / CHUNK_LINES)) {
+                heights[(line % CHUNK_LINES) as usize] = 0;
+            }
+        }
+        self.fold_offsets = projection
+            .hidden_ranges
+            .iter()
+            .scan(0, |hidden, range| {
+                let visible = range.start - *hidden;
+                *hidden += range.end - range.start;
+                Some((visible, *hidden))
+            })
+            .collect();
+        self.folds = projection;
         self.fold_viewport_end = 0.0;
-        // Folding changes visibility, not the measured shape of a source line. Keep the sparse
-        // measurements so expanding a subtree does not briefly fall back to baseline heights.
-        // `rebuild_fenwick` excludes hidden lines from the visible height index.
         self.rebuild_fenwick();
         true
     }
 
+    #[cfg(test)]
+    fn set_hidden_ranges(&mut self, hidden_ranges: Vec<Range<u64>>) -> bool {
+        self.set_fold_layout(Arc::new(EditorFoldProjection {
+            hidden_ranges,
+            ..Default::default()
+        }))
+    }
+
     pub(super) fn is_hidden(&self, line: u64) -> bool {
-        self.hidden_ranges
-            .iter()
-            .any(|(range, _)| range.contains(&line))
+        self.folds.is_hidden(line)
     }
 
     #[cfg(test)]
     pub(super) fn hidden_after(&self, line: u64) -> u64 {
-        self.hidden_ranges
+        self.folds
+            .hidden_ranges
             .iter()
-            .find(|(range, _)| range.start == line + 1)
-            .map_or(0, |(range, _)| range.end - range.start)
+            .find(|r| r.start == line + 1)
+            .map_or(0, |r| r.end - r.start)
+    }
+
+    fn hidden_total(&self, range_count: usize) -> u64 {
+        range_count
+            .checked_sub(1)
+            .map_or(0, |i| self.fold_offsets[i].1)
     }
 
     fn hidden_before(&self, line: u64) -> u64 {
-        let mut hidden = 0;
-        for (range, cumulative) in &self.hidden_ranges {
-            if line >= range.end {
-                hidden = *cumulative;
-            } else {
-                hidden += line
-                    .saturating_sub(range.start)
-                    .min(range.end - range.start);
-                break;
-            }
-        }
-        hidden
+        let ranges = &self.folds.hidden_ranges;
+        let count = ranges.partition_point(|r| r.end <= line);
+        self.hidden_total(count)
+            + ranges
+                .get(count)
+                .map_or(0, |r| line.saturating_sub(r.start))
     }
 
     pub(super) fn invalidate_layout_from(&mut self, first_line: u64) {
@@ -404,7 +430,7 @@ impl EditorLayoutMap {
                 .enumerate()
                 .filter(|(local, _)| {
                     let line = chunk * CHUNK_LINES + *local as u64;
-                    line < self.line_count && !line_is_hidden(&self.hidden_ranges, line)
+                    line < self.line_count && !self.is_hidden(line)
                 })
                 .map(|(_, height)| {
                     i64::from(measured_or_baseline(*height, baseline)) - i64::from(baseline)
@@ -553,9 +579,7 @@ impl EditorLayoutMap {
             heights[..local]
                 .iter()
                 .enumerate()
-                .filter(|(local, _)| {
-                    !line_is_hidden(&self.hidden_ranges, chunk * CHUNK_LINES + *local as u64)
-                })
+                .filter(|(local, _)| !self.is_hidden(chunk * CHUNK_LINES + *local as u64))
                 .map(|(_, height)| {
                     i64::from(measured_or_baseline(*height, baseline)) - i64::from(baseline)
                 })
@@ -661,10 +685,6 @@ impl EditorLayoutMap {
             display,
         })
     }
-}
-
-fn line_is_hidden(hidden_ranges: &[(Range<u64>, u64)], line: u64) -> bool {
-    hidden_ranges.iter().any(|(range, _)| range.contains(&line))
 }
 
 // Zero is an unmeasured row. A measured row may be shorter than the default text line.
@@ -858,6 +878,41 @@ mod tests {
         assert_eq!(map.visible_line_count(), 7);
         assert_eq!(map.visible_ordinal_for_line(5), 2);
         assert_eq!(map.source_line_for_visible_ordinal(2), Some(5));
+    }
+
+    #[test]
+    fn fold_ordinals_match_visible_rows_even_when_the_document_shrinks() {
+        let mut map = EditorLayoutMap::default();
+        for mask in 0..128 {
+            let hidden = |line: u64| mask & (1 << line) != 0;
+            let mut ranges = Vec::new();
+            let mut line = 0;
+            while line < 7 {
+                if hidden(line) {
+                    let start = line;
+                    while line < 7 && hidden(line) {
+                        line += 1;
+                    }
+                    ranges.push(start..line);
+                } else {
+                    line += 1;
+                }
+            }
+            map.set_hidden_ranges(ranges);
+            for len in (0..=7).rev() {
+                map.configure(len, 640.);
+                let visible: Vec<_> = (0..len).filter(|&line| !hidden(line)).collect();
+                assert_eq!(map.visible_line_count(), visible.len() as u64);
+                for line in 0..=len {
+                    let ordinal = visible.partition_point(|&v| v < line);
+                    assert_eq!(map.visible_ordinal_for_line(line), ordinal as u64);
+                }
+                for ordinal in 0..=len {
+                    let expected = visible.get(ordinal as usize).or(visible.last()).copied();
+                    assert_eq!(map.source_line_for_visible_ordinal(ordinal), expected);
+                }
+            }
+        }
     }
 
     #[test]

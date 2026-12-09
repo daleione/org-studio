@@ -1,7 +1,7 @@
 //! Formula content is immutable; only visible consumers own rendering leases.
 use crate::preview::{InlineKind, InlineSpan, ReadingPreviewPanel};
 use crate::{
-    math::{MathDemand, MathKey, MathService, MathStyle, RenderedFormula},
+    math::{MathDemand, MathKey, MathService, MathStyle},
     org_syntax::math::{Formula, MathMode},
 };
 use std::{
@@ -51,11 +51,7 @@ impl RowBinding {
     }
 }
 
-pub(in crate::preview) struct FormulaObject {
-    pub(in crate::preview) range: Range<usize>,
-    pub(in crate::preview) display: bool,
-    pub(in crate::preview) rendered: Arc<RenderedFormula>,
-}
+use crate::math::FormulaObject;
 
 impl MathRow {
     pub(in crate::preview) fn trace_paint(&self, style: MathStyle, formula_count: usize) {

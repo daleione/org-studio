@@ -47,6 +47,13 @@ impl MinimapTableShaper<'_> {
                 DocumentFormat::from_path(self.path),
                 self.style,
             )?;
+            if columns.format == DocumentFormat::Markdown
+                && self.reveals.iter().any(|r| {
+                    r.start <= columns.source_range.start && columns.source_range.end <= r.end
+                })
+            {
+                return None;
+            }
             let measured = cache.measure(
                 self.snapshot,
                 &columns,
@@ -68,21 +75,30 @@ impl MinimapTableShaper<'_> {
             source.visible_range,
             self.reveals.iter().copied(),
         );
-        let mut spans = syntax::semantic_spans_for_row(
+        let mut spans = syntax::base_table_spans(
             self.path,
             &source.display.text,
             style,
             ruled.is_some_and(|row| !row.header && !row.separator),
         );
-        let text = presentation::project_line(
+        let mut presentation = presentation::present_row(
             self.path,
-            &source.display.text,
+            self.snapshot,
+            source.visible_range.start,
+            &source.display,
             style,
             self.display_options,
-            &reveal,
-        )
-        .apply(&mut spans)
-        .text;
+            self.reveals,
+        );
+        let objects = std::mem::take(&mut presentation.objects);
+        let projection = presentation.apply(&mut spans);
+        let delimiters = (columns.format == DocumentFormat::Markdown).then(|| {
+            crate::document::table::delimiter_offsets(&source.display.text, columns.format)
+                .into_iter()
+                .map(|d| projection.source_to_display(d))
+                .collect()
+        });
+        let text = projection.text;
         let runs = syntax::runs_from_spans(
             &spans,
             TextRun {
@@ -103,6 +119,9 @@ impl MinimapTableShaper<'_> {
             &measured,
             self.text_system,
             TableLayoutOptions {
+                objects: &objects,
+                line_height: metrics.line_height,
+                delimiters,
                 ruled,
                 wrap_width: layout.soft_wrap().then(|| {
                     px(super::blocks::editor_block_wrap_width(
@@ -116,6 +135,9 @@ impl MinimapTableShaper<'_> {
                 ..Default::default()
             },
         )?;
+        if let Some(height) = table.formula_height {
+            metrics.line_height = f32::from(height);
+        }
         if let Some(row) = table.ruled {
             row.apply_metrics(metrics);
         }

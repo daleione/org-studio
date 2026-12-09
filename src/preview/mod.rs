@@ -85,7 +85,7 @@ pub(in crate::preview) fn parse_document_inline(
 ) -> InlineText {
     match format {
         DocumentFormat::Org => parse_inline(source),
-        DocumentFormat::Markdown => markdown::parse_markdown_inline(source),
+        DocumentFormat::Markdown => crate::document::markdown::parse_markdown_inline(source),
     }
 }
 

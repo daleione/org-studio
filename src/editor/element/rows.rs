@@ -159,7 +159,7 @@ impl RowShaping<'_> {
         let source_content_range = source_line.source_range;
         let content_range = source_line.visible_range;
         let mut display = source_line.display;
-        let folded = self.editor.fold_markers.contains(&line_number);
+        let folded = self.editor.has_fold_marker(line_number);
         let line_animation_scale = if self
             .fold_ranges
             .iter()
@@ -191,9 +191,25 @@ impl RowShaping<'_> {
                     self.document_format,
                     self.editor.table_style,
                 )
+                .filter(|c| {
+                    c.format != DocumentFormat::Markdown
+                        || !self
+                            .editor
+                            .source_reveals()
+                            .any(|r| r.start <= c.source_range.start && c.source_range.end <= r.end)
+                })
         } else {
             None
         };
+        let delimiters = table_columns
+            .as_ref()
+            .filter(|c| c.format == DocumentFormat::Markdown)
+            .map(|_| {
+                crate::document::table::delimiter_offsets(&display.text, DocumentFormat::Markdown)
+                    .into_iter()
+                    .map(|d| display.display_to_source(d))
+                    .collect::<Vec<_>>()
+            });
         let ruled = table_columns.as_ref().and_then(|columns| {
             crate::editor::table_layout::RuledTableRow::for_line(
                 self.editor.table_style,
@@ -207,7 +223,11 @@ impl RowShaping<'_> {
         } else {
             self.style.font()
         };
-        let mut metrics = line_style.metrics.scaled(self.editor.typography_scale());
+        let mut metrics = self.editor.display_map.row_metrics(
+            line_number,
+            line_style.metrics,
+            self.editor.typography_scale(),
+        );
         let reveal = crate::editor::presentation::local_reveals(
             &display,
             content_range,
@@ -243,6 +263,7 @@ impl RowShaping<'_> {
         };
         let mut marked_display = local_marked(self.marked, content_range, &display);
         let mut semantic_row = Vec::new();
+        let mut objects = Vec::new();
         let runs = if let Some(highlights) = self.editor.generated_highlights.as_ref() {
             highlights.get(line_number as usize).map_or_else(
                 || vec![base_run.clone()],
@@ -267,14 +288,17 @@ impl RowShaping<'_> {
                     display.source_to_display((offset.0 - content_range.start.0) as usize)
                 });
             syntax::emphasize_inline_delimiters(&mut semantic_row, caret);
-            let projection = crate::editor::presentation::project_line(
+            let mut presentation = crate::editor::presentation::present_row(
                 self.editor.session.read(self.cx).syntax_path(),
-                &display.text,
+                self.snapshot,
+                content_range.start,
+                &display,
                 line_style,
                 self.display_options,
-                &reveal,
-            )
-            .apply(&mut semantic_row);
+                &self.editor.source_reveals().collect::<Vec<_>>(),
+            );
+            objects = std::mem::take(&mut presentation.objects);
+            let projection = presentation.apply(&mut semantic_row);
             if projection.has_replacements() {
                 display = display.then(projection);
                 text = folded_display_text(display.text.clone(), folded).into();
@@ -295,7 +319,7 @@ impl RowShaping<'_> {
             crate::typography::cjk_runs(&text, runs, line_style.id.font_role()).into();
         let shaped_font_size = px(f32::from(self.font_size) * metrics.font_scale);
         let table_layout = table_columns.as_ref().and_then(|columns| {
-            let metrics = self.editor.table_column_metrics(
+            let column_metrics = self.editor.table_column_metrics(
                 self.snapshot,
                 columns,
                 font.clone(),
@@ -307,9 +331,16 @@ impl RowShaping<'_> {
                 &text,
                 &runs,
                 columns,
-                &metrics,
+                &column_metrics,
                 self.window.text_system(),
                 crate::editor::table_layout::TableLayoutOptions {
+                    objects: &objects,
+                    line_height: metrics.line_height,
+                    delimiters: delimiters.map(|v| {
+                        v.into_iter()
+                            .map(|d| display.source_to_display(d))
+                            .collect()
+                    }),
                     ruled,
                     wrap_width: effective_wrap_width,
                     preferred_widths_em: self
@@ -326,6 +357,9 @@ impl RowShaping<'_> {
                 },
             )
         });
+        if let Some(height) = table_layout.as_ref().and_then(|table| table.formula_height) {
+            metrics.line_height = f32::from(height);
+        }
         if let Some(row) = table_layout.as_ref().and_then(|layout| layout.ruled) {
             row.apply_metrics(&mut metrics);
         }
@@ -366,8 +400,23 @@ impl RowShaping<'_> {
                     })
                     .unwrap_or_else(|| Arc::new(WrappedLine::default()))
             });
+        let mut formula_layout = (!objects.is_empty() && table_layout.is_none()).then(|| {
+            let layout = crate::editor::formulas::shape(
+                &layout.text,
+                &runs,
+                &objects,
+                f32::from(shaped_font_size),
+                metrics.line_height,
+                effective_wrap_width,
+                self.window.text_system(),
+            );
+            metrics.line_height = f32::from(layout.line_height);
+            layout
+        });
         let visual_rows = if inline_image_source.is_some() {
             1
+        } else if let Some(layout) = &formula_layout {
+            layout.line_starts.len()
         } else if let Some(table) = &table_layout {
             table.visual_rows
         } else {
@@ -407,11 +456,7 @@ impl RowShaping<'_> {
         let source_line_number_layout = line_style
             .block
             .as_ref()
-            .filter(|block| {
-                is_source_block_kind(&block.kind)
-                    && (block.kind != syntax::EditorBlockKind::Source
-                        || block.edge == syntax::EditorBlockEdge::Body)
-            })
+            .filter(|block| block.kind.is_source())
             .and_then(|block| {
                 block
                     .body_line
@@ -479,7 +524,11 @@ impl RowShaping<'_> {
                 bounds: image_bounds,
             }
         });
+        if let Some(layout) = &mut formula_layout {
+            layout.set_bounds(Bounds::new(point(row_text_origin_x, origin_y), layout.size));
+        }
         let hit = HitRow {
+            formula_layout: formula_layout.map(Arc::new),
             range: source_line.visible_range,
             line,
             origin_y,
@@ -496,6 +545,7 @@ impl RowShaping<'_> {
         // The grip sits inside the image's bottom-right corner; a fold
         // transition skips it because the row is only partially painted.
         if let (Some(preview), Some(source)) = (inline_image.as_ref(), inline_image_source.as_ref())
+            && self.document_format == DocumentFormat::Org
             && line_animation_scale >= 0.999
         {
             self.image_resize_handles

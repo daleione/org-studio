@@ -17,3 +17,10 @@ pub(crate) fn typst_expression(formula: &Formula) -> String {
         formula.mode == MathMode::Display
     )
 }
+
+#[derive(Clone)]
+pub(crate) struct FormulaObject {
+    pub(crate) range: std::ops::Range<usize>,
+    pub(crate) display: bool,
+    pub(crate) rendered: std::sync::Arc<RenderedFormula>,
+}

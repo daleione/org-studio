@@ -24,11 +24,9 @@ pub(super) struct EditorBlockPaintRow {
 
 pub(super) fn editor_block_text_inset(block: Option<&syntax::EditorBlockDecoration>) -> f32 {
     block.map_or(0.0, |block| {
-        if block.kind == syntax::EditorBlockKind::Source
-            && block.edge != syntax::EditorBlockEdge::Body
-        {
+        if block.is_source_boundary() {
             0.0
-        } else if is_source_block_kind(&block.kind) {
+        } else if block.kind.is_source() {
             editor_block_left_inset(&block.kind)
                 + SOURCE_GUTTER_INSET
                 + SOURCE_GUTTER_WIDTH
@@ -40,7 +38,7 @@ pub(super) fn editor_block_text_inset(block: Option<&syntax::EditorBlockDecorati
 }
 
 pub(super) fn editor_block_left_inset(kind: &syntax::EditorBlockKind) -> f32 {
-    if *kind == syntax::EditorBlockKind::Source {
+    if kind.is_source() {
         0.0
     } else {
         BLOCK_LEFT_INSET
@@ -69,13 +67,6 @@ pub(super) fn editor_block_wrap_width(
             0.0
         };
     (editor_block_content_width(wrap_width, block) - copy_button_space).max(1.0)
-}
-
-pub(super) fn is_source_block_kind(kind: &syntax::EditorBlockKind) -> bool {
-    matches!(
-        kind,
-        syntax::EditorBlockKind::Source | syntax::EditorBlockKind::MarkdownFence
-    )
 }
 
 pub(super) fn editor_block_accent(
@@ -117,15 +108,11 @@ pub(super) fn editor_block_segments(
             }
             continue;
         };
-        // Org source declarations stay in the document flow. They delimit
+        // Source declarations stay in the document flow. They delimit
         // the body's chrome without contributing their own row to it.
-        if block.kind == syntax::EditorBlockKind::Source
-            && block.edge != syntax::EditorBlockEdge::Body
-        {
+        if block.is_source_boundary() {
             if let Some(mut segment) = current.take() {
-                if block.edge == syntax::EditorBlockEdge::Close
-                    && segment.kind == syntax::EditorBlockKind::Source
-                {
+                if block.edge == syntax::EditorBlockEdge::Close && segment.kind == block.kind {
                     segment.close = true;
                 }
                 segments.push(segment);
@@ -189,7 +176,7 @@ fn editor_block_backgrounds(
             if right <= left {
                 return None;
             }
-            let vertical_inset = if segment.kind == syntax::EditorBlockKind::Source {
+            let vertical_inset = if segment.kind.is_source() {
                 0.0
             } else {
                 BLOCK_VERTICAL_INSET
@@ -237,14 +224,14 @@ fn editor_source_gutter_backgrounds(
 ) -> Vec<PaintQuad> {
     segments
         .iter()
-        .filter(|segment| is_source_block_kind(&segment.kind))
+        .filter(|segment| segment.kind.is_source())
         .filter_map(|segment| {
             let left = text_left + px(editor_block_left_inset(&segment.kind) + SOURCE_GUTTER_INSET);
             let right = left + px(SOURCE_GUTTER_WIDTH);
             if right >= text_right - px(BLOCK_RIGHT_INSET) {
                 return None;
             }
-            let vertical_inset = if segment.kind == syntax::EditorBlockKind::Source {
+            let vertical_inset = if segment.kind.is_source() {
                 0.0
             } else {
                 BLOCK_VERTICAL_INSET
@@ -331,10 +318,9 @@ pub(super) fn prepare_block_chrome(
     let block_content_right = rows
         .iter()
         .filter(|row| {
-            row.block.as_ref().is_some_and(|block| {
-                block.kind != syntax::EditorBlockKind::Source
-                    || block.edge == syntax::EditorBlockEdge::Body
-            })
+            row.block
+                .as_ref()
+                .is_some_and(|block| !block.is_source_boundary())
         })
         .map(|row| {
             row.hit.text_origin_x

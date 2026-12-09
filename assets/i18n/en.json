@@ -251,6 +251,8 @@
   "link.apply": "Apply",
   "link.cancel": "Cancel",
   "link.source_changed": "The link changed. Open the editor again to edit it.",
+  "display.markdown_local": "Show Markdown source for current structure",
+  "display.markdown_full": "Toggle full Markdown source",
   "display.links": "Toggle descriptive links",
   "display.stars": "Toggle leading heading stars",
   "display.heading_bullets": "Toggle heading bullets",

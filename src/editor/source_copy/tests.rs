@@ -15,6 +15,8 @@ fn copies_org_and_markdown_code_without_moving_selection(cx: &mut gpui::TestAppC
             "  中文();\n```\n",
         ),
         ("copy.md", "# Code\n~~~text\nlast line", "last line"),
+        ("copy.md", "~~~text\n~~~~\n", ""),
+        ("copy.md", "```txt\n", ""),
         ("copy.org", "* Code\n#+begin_src text\n#+end_src\n", ""),
         ("copy.org", "#+begin_src text\n", ""),
         ("copy.org", "#+begin_src text", ""),

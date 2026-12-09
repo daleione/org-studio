@@ -1,6 +1,7 @@
 mod commands;
 mod element;
 mod folding;
+mod formulas;
 mod highlight;
 mod image_loader;
 mod inline_actions;
@@ -185,30 +186,51 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-p", MoveUp, Some("SemanticEditor")),
         KeyBinding::new("alt-f", MoveWordRight, Some("SemanticEditor")),
         KeyBinding::new("alt-b", MoveWordLeft, Some("SemanticEditor")),
-        KeyBinding::new("escape f", MoveWordRight, Some("SemanticEditor")),
-        KeyBinding::new("escape b", MoveWordLeft, Some("SemanticEditor")),
+        KeyBinding::new(
+            "escape f",
+            MoveWordRight,
+            Some("SemanticEditor && !MarkdownSource"),
+        ),
+        KeyBinding::new(
+            "escape b",
+            MoveWordLeft,
+            Some("SemanticEditor && !MarkdownSource"),
+        ),
         KeyBinding::new("ctrl-d", DeleteForward, Some("SemanticEditor")),
         KeyBinding::new("ctrl-h", Backspace, Some("SemanticEditor")),
         KeyBinding::new("ctrl-k", KillLine, Some("SemanticEditor")),
         KeyBinding::new("ctrl-w", Cut, Some("SemanticEditor")),
         KeyBinding::new("alt-w", Copy, Some("SemanticEditor")),
-        KeyBinding::new("escape w", Copy, Some("SemanticEditor")),
+        KeyBinding::new("escape w", Copy, Some("SemanticEditor && !MarkdownSource")),
         KeyBinding::new("ctrl-y", Paste, Some("SemanticEditor")),
         KeyBinding::new("alt-d", KillWord, Some("SemanticEditor")),
-        KeyBinding::new("escape d", KillWord, Some("SemanticEditor")),
+        KeyBinding::new(
+            "escape d",
+            KillWord,
+            Some("SemanticEditor && !MarkdownSource"),
+        ),
         KeyBinding::new("alt-backspace", BackwardKillWord, Some("SemanticEditor")),
-        KeyBinding::new("escape backspace", BackwardKillWord, Some("SemanticEditor")),
+        KeyBinding::new(
+            "escape backspace",
+            BackwardKillWord,
+            Some("SemanticEditor && !MarkdownSource"),
+        ),
         KeyBinding::new("ctrl-o", OpenLine, Some("SemanticEditor")),
         KeyBinding::new("ctrl-t", TransposeChars, Some("SemanticEditor")),
         KeyBinding::new("ctrl-space", SetMark, Some("SemanticEditor")),
         KeyBinding::new("ctrl-g", KeyboardQuit, Some("SemanticEditor")),
+        KeyBinding::new("escape", KeyboardQuit, Some("MarkdownSource")),
         KeyBinding::new("escape", KeyboardQuit, Some("TableResize")),
         KeyBinding::new("ctrl-g", KeyboardQuit, Some("TableResize")),
         KeyBinding::new("ctrl-/", Undo, Some("SemanticEditor")),
         KeyBinding::new("ctrl-_", Undo, Some("SemanticEditor")),
         KeyBinding::new("ctrl-v", ScrollPageDown, Some("SemanticEditor")),
         KeyBinding::new("alt-v", ScrollPageUp, Some("SemanticEditor")),
-        KeyBinding::new("escape v", ScrollPageUp, Some("SemanticEditor")),
+        KeyBinding::new(
+            "escape v",
+            ScrollPageUp,
+            Some("SemanticEditor && !MarkdownSource"),
+        ),
         KeyBinding::new("pagedown", ScrollPageDown, Some("SemanticEditor")),
         KeyBinding::new("pageup", ScrollPageUp, Some("SemanticEditor")),
     ]);
@@ -234,6 +256,7 @@ pub(super) struct HitRow {
     pub(super) display: layout_map::DisplayLineText,
     pub(super) layout: Arc<WrappedLine>,
     pub(super) table_layout: Option<Arc<TableVisualLayout>>,
+    pub(super) formula_layout: Option<Arc<crate::document_preview::inline::InlineLayout>>,
     pub(super) inline_image_preview: bool,
 }
 
@@ -251,6 +274,9 @@ pub(super) struct DisplayTextPosition<'a> {
 
 impl HitRow {
     pub(super) fn visual_width(&self) -> Pixels {
+        if let Some(layout) = &self.formula_layout {
+            return layout.size.width;
+        }
         self.table_layout
             .as_ref()
             .map_or_else(|| self.layout.width(), |layout| layout.width)
@@ -265,6 +291,11 @@ impl HitRow {
         index: usize,
         bias: Bias,
     ) -> Option<Point<Pixels>> {
+        if let Some(layout) = &self.formula_layout {
+            return layout
+                .position_for_index(index)
+                .map(|p| p - layout.bounds.origin);
+        }
         self.table_layout.as_ref().map_or_else(
             || position_in_wrapped_line(&self.layout, index, self.line_height, bias),
             |layout| Some(layout.position_for_index_with_bias(index, self.line_height, bias)),
@@ -310,6 +341,11 @@ impl HitRow {
     }
 
     pub(super) fn closest_display_index(&self, position: Point<Pixels>) -> usize {
+        if let Some(layout) = &self.formula_layout {
+            return layout
+                .index_for_position(layout.bounds.origin + position)
+                .unwrap_or_else(|i| i);
+        }
         self.table_layout.as_ref().map_or_else(
             || {
                 self.layout
@@ -506,7 +542,7 @@ struct FoldScrollAnchor {
 struct EditorFoldAnimation {
     revision: u64,
     changed_ranges: Arc<[Range<u64>]>,
-    target: folding::EditorFoldProjection,
+    target: Arc<folding::EditorFoldProjection>,
     collapsing: bool,
     anchor: FoldScrollAnchor,
     started_at: Option<Instant>,
@@ -638,7 +674,6 @@ pub struct SemanticEditor {
     focus_handle: FocusHandle,
     search_ranges: Arc<[ByteRange]>,
     search_current: Option<ByteRange>,
-    search_fold_origin: Option<folding::EditorFoldProjection>,
     selection: Selection,
     selection_revision: Revision,
     selection_utf16: Range<usize>,
@@ -651,7 +686,6 @@ pub struct SemanticEditor {
     /// Until publication, the renderer keeps the previous coherent layout.
     layout_reflow_pending: bool,
     folds: folding::EditorFoldState,
-    fold_markers: Arc<HashSet<u64>>,
     fold_animation: Option<EditorFoldAnimation>,
     fold_animation_revision: u64,
     command_feedback: Option<SharedString>,
@@ -689,6 +723,8 @@ pub struct SemanticEditor {
     source_run_feedback_generation: u64,
     source_run_feedback_task: Option<Task<()>>,
     inline_image_previews: bool,
+    markdown: presentation::MarkdownEditing,
+    formulas: formulas::VisibleFormulas,
     display_overrides: presentation::DisplayOverrides,
     applied_display_options: Option<crate::org_semantic::display::OrgDisplayOptions>,
     link_editor: Option<links::LinkEditor>,
@@ -924,6 +960,8 @@ impl SemanticEditor {
                     | DocumentEvent::Reloaded { .. }
                     | DocumentEvent::PathChanged { .. }
             ) {
+                this.fold_animation = None;
+                this.minimap.cancel_layout_preparation();
                 this.hovered_link = None;
                 this.cancel_table_resize(cx);
                 this.dismiss_link_editor(cx);
@@ -933,6 +971,13 @@ impl SemanticEditor {
                     _ => None,
                 };
                 let path = this.session.read(cx).syntax_path();
+                this.markdown.update(
+                    path,
+                    &snapshot,
+                    delta.as_ref(),
+                    this.selection_revision,
+                    this.selection.range(),
+                );
                 let supports_plots = crate::document::DocumentFormat::from_path(path)
                     == crate::document::DocumentFormat::Org
                     && crate::syntax_highlighting::language_for_path(path).is_none();
@@ -1087,16 +1132,17 @@ impl SemanticEditor {
                     // document, and before any frame can paint the new geometry.
                     this.apply_pending_image_edit(pending, &snapshot, viewport_height);
                 }
-                if delta.edits.len() != 1 && !retain_inline_geometry {
+                if this.markdown.is_markdown() {
+                    if let Some(range) = snapshot.markdown_local_edit_range() {
+                        this.invalidate_revealed_ranges(&snapshot, [range]);
+                    } else {
+                        this.display_map.invalidate_layout();
+                    }
+                } else if delta.edits.len() != 1 && !retain_inline_geometry {
                     this.display_map.invalidate_layout_from(first_line);
                 }
                 this.folds.apply_delta(delta);
-                this.fold_animation = None;
-                this.fold_animation_revision = this.fold_animation_revision.wrapping_add(1);
-                let path = this.session.read(cx).syntax_path().to_path_buf();
-                let projection = this.folds.projection(&path, &snapshot);
-                this.fold_markers = Arc::new(projection.marker_lines);
-                this.display_map.set_hidden_ranges(projection.hidden_ranges);
+                this.refresh_fold_view(&snapshot, None, cx);
                 this.sync_plot_layout(&snapshot, wrap_width, viewport_height, cx);
                 let anchor_line = mapped_anchor
                     .and_then(|offset| snapshot.line_index_at(offset).ok())
@@ -1146,10 +1192,7 @@ impl SemanticEditor {
             } else if matches!(event, DocumentEvent::PathChanged { .. }) {
                 this.syntax_service.reset();
                 this.folds = folding::EditorFoldState::default();
-                this.fold_markers = Arc::new(HashSet::new());
-                this.fold_animation = None;
-                this.fold_animation_revision = this.fold_animation_revision.wrapping_add(1);
-                this.display_map.set_hidden_ranges(Vec::new());
+                this.apply_fold_view(Arc::default());
                 this.shape_cache.clear();
                 this.source_run_buttons = Arc::from([]);
                 this.source_copy.buttons.clear();
@@ -1182,10 +1225,7 @@ impl SemanticEditor {
                 this.minimap.note_viewport_changed();
                 this.layout_anchor = None;
                 this.folds = folding::EditorFoldState::default();
-                this.fold_markers = Arc::new(HashSet::new());
-                this.fold_animation = None;
-                this.fold_animation_revision = this.fold_animation_revision.wrapping_add(1);
-                this.display_map.set_hidden_ranges(Vec::new());
+                this.apply_fold_view(Arc::default());
                 this.display_map.invalidate_layout();
                 this.display_map
                     .configure(snapshot.len_lines(), this.display_map.wrap_width());
@@ -1203,6 +1243,8 @@ impl SemanticEditor {
             cx.notify();
         });
         let initial_snapshot = session.read(cx).snapshot();
+        let markdown =
+            presentation::MarkdownEditing::new(session.read(cx).syntax_path(), &initial_snapshot);
         let plot_host =
             (crate::document::DocumentFormat::from_path(session.read(cx).syntax_path())
                 == crate::document::DocumentFormat::Org
@@ -1230,7 +1272,6 @@ impl SemanticEditor {
             focus_handle: cx.focus_handle(),
             search_ranges: Arc::from([]),
             search_current: None,
-            search_fold_origin: None,
             selection: Selection::default(),
             selection_revision: initial_snapshot.revision(),
             selection_utf16: 0..0,
@@ -1241,7 +1282,6 @@ impl SemanticEditor {
             display_map,
             layout_reflow_pending: false,
             folds: folding::EditorFoldState::default(),
-            fold_markers: Arc::new(HashSet::new()),
             fold_animation: None,
             fold_animation_revision: 0,
             command_feedback: None,
@@ -1274,6 +1314,8 @@ impl SemanticEditor {
             source_run_feedback_generation: 0,
             source_run_feedback_task: None,
             inline_image_previews: true,
+            markdown,
+            formulas: Default::default(),
             display_overrides: presentation::DisplayOverrides::default(),
             applied_display_options: None,
             link_editor: None,
@@ -1947,10 +1989,11 @@ mod tests {
         let mut animation = EditorFoldAnimation {
             revision: 1,
             changed_ranges: Arc::from(std::iter::once(1..3).collect::<Vec<_>>()),
-            target: folding::EditorFoldProjection {
+            target: Arc::new(folding::EditorFoldProjection {
                 hidden_ranges: std::iter::once(1..3).collect(),
                 marker_lines: HashSet::from([0]),
-            },
+                ..Default::default()
+            }),
             collapsing: true,
             anchor: FoldScrollAnchor {
                 line: 0,

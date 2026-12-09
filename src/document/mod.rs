@@ -151,6 +151,7 @@ pub struct DocumentSnapshot {
     rope: Rope,
     revision: Revision,
     coordinate_index: Arc<OnceLock<Arc<[CoordinateCheckpoint]>>>,
+    markdown_index: Arc<OnceLock<markdown::MarkdownIndex>>,
 }
 
 #[derive(Clone, Copy)]
@@ -175,7 +176,38 @@ impl DocumentSnapshot {
             rope: Rope::from_str(&text),
             revision: Revision::INITIAL,
             coordinate_index: Arc::default(),
+            markdown_index: Arc::default(),
         })
+    }
+
+    pub(crate) fn markdown_index(&self) -> &markdown::MarkdownIndex {
+        self.markdown_index
+            .get_or_init(|| markdown::MarkdownIndex::parse(&self.rope.to_string()))
+    }
+
+    pub(crate) fn checkbox_edits(
+        &self,
+        format: DocumentFormat,
+        target: ByteRange,
+    ) -> Option<Vec<TextEdit>> {
+        match format {
+            DocumentFormat::Org => crate::org_syntax::command::checkbox_transaction(self, target),
+            DocumentFormat::Markdown => {
+                let (marker, checked) = self.markdown_index().task_marker(target)?;
+                (marker == target).then(|| {
+                    vec![TextEdit::new(
+                        ByteRange::new(marker.start.0 + 1, marker.end.0 - 1),
+                        if checked { " " } else { "x" },
+                    )]
+                })
+            }
+        }
+    }
+
+    pub(crate) fn markdown_local_edit_range(&self) -> Option<ByteRange> {
+        let range = &self.markdown_index.get()?.parsed_range;
+        (range.len() < self.rope.len_bytes())
+            .then(|| ByteRange::new(range.start as u64, range.end as u64))
     }
 
     pub fn document_id(&self) -> DocumentId {
@@ -187,12 +219,14 @@ impl DocumentSnapshot {
         rope: Rope,
         revision: Revision,
         coordinate_index: Arc<OnceLock<Arc<[CoordinateCheckpoint]>>>,
+        markdown_index: Arc<OnceLock<markdown::MarkdownIndex>>,
     ) -> Self {
         Self {
             document_id,
             rope,
             revision,
             coordinate_index,
+            markdown_index,
         }
     }
 }

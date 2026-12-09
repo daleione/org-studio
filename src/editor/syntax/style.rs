@@ -47,11 +47,19 @@ pub(in crate::editor) struct EditorBlockDecoration {
     pub(in crate::editor) body_line: Option<u64>,
 }
 
+impl EditorBlockKind {
+    pub(in crate::editor) fn is_source(&self) -> bool {
+        matches!(self, Self::Source | Self::MarkdownFence)
+    }
+}
+
 impl EditorBlockDecoration {
+    pub(in crate::editor) fn is_source_boundary(&self) -> bool {
+        self.kind.is_source() && self.edge != EditorBlockEdge::Body
+    }
+
     pub(in crate::editor) fn is_first_source_body_line(&self) -> bool {
-        self.kind == EditorBlockKind::Source
-            && self.edge == EditorBlockEdge::Body
-            && self.body_line == Some(1)
+        self.kind.is_source() && self.edge == EditorBlockEdge::Body && self.body_line == Some(1)
     }
 }
 

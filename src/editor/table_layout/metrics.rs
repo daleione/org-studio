@@ -168,8 +168,9 @@ impl TableColumnMetrics {
             let range = snapshot
                 .line_content_range(LineIndex(line))
                 .expect("table line exists");
-            let text = crate::editor::layout_map::expand_tabs(snapshot.copy_range(range)).text;
-            let row = table::parse_line(&text, columns.format);
+            let display = crate::editor::layout_map::expand_tabs(snapshot.copy_range(range));
+            let text = &display.text;
+            let row = table::parse_line(text, columns.format);
             if row.separator {
                 for (width, cell) in raw_widths.iter_mut().zip(row.cells) {
                     *width = (*width).max(measure(&text[cell.raw_range]));
@@ -178,8 +179,21 @@ impl TableColumnMetrics {
             }
             let mut style = syntax::EditorLineStyle::pending_fallback(range);
             style.id = syntax::EditorStyleId::Table;
+            let mut spans = syntax::base_table_spans(path, text, &style, false);
+            let mut presentation = super::super::presentation::present_row(
+                path,
+                snapshot,
+                range.start,
+                &display,
+                &style,
+                display_options,
+                &[],
+            );
+            let objects = std::mem::take(&mut presentation.objects);
+            let projection = presentation.apply(&mut spans);
+            let text = &projection.text;
             let runs = syntax::runs_from_spans(
-                &syntax::semantic_spans(path, &text, &style),
+                &spans,
                 TextRun {
                     len: text.len(),
                     font: font.clone(),
@@ -195,9 +209,11 @@ impl TableColumnMetrics {
                 .zip(row.cells)
                 .enumerate()
             {
-                let whitespace = measure(&text[cell.raw_range.start..cell.text_range.start])
-                    + measure(&text[cell.text_range.end..cell.raw_range.end]);
-                let content = &text[cell.text_range.clone()];
+                let raw = projection.display_range(cell.raw_range.clone());
+                let trimmed = projection.display_range(cell.text_range.clone());
+                let whitespace =
+                    measure(&text[raw.start..trimmed.start]) + measure(&text[trimmed.end..raw.end]);
+                let content = &text[trimmed.clone()];
                 let source_padding =
                     if columns.format == DocumentFormat::Org && columns.source_widths.is_some() {
                         columns.widths[column]
@@ -205,7 +221,8 @@ impl TableColumnMetrics {
                     } else {
                         0
                     };
-                let runs = slice_text_runs(&runs, cell.text_range);
+                let cell_objects = super::super::formulas::in_cell(&objects, trimmed.clone());
+                let runs = slice_text_runs(&runs, trimmed);
                 let projection =
                     cell_projection(content, columns.format, None, display_options, &[]);
                 let content = projection
@@ -215,9 +232,23 @@ impl TableColumnMetrics {
                     Some(projection) => project_runs(&runs, projection),
                     None => runs,
                 };
-                let measured = text_system
-                    .shape_line(content.to_owned().into(), font_size, &runs, None)
-                    .width();
+                let measured = if cell_objects.is_empty() {
+                    text_system
+                        .shape_line(content.to_owned().into(), font_size, &runs, None)
+                        .width()
+                } else {
+                    super::super::formulas::shape(
+                        content,
+                        &runs,
+                        &cell_objects,
+                        f32::from(font_size),
+                        f32::from(font_size),
+                        None,
+                        text_system,
+                    )
+                    .size
+                    .width
+                };
                 *width = (*width).max(measured + space_width * source_padding);
                 *raw_width = (*raw_width).max(measured + whitespace);
             }

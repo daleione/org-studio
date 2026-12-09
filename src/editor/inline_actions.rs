@@ -299,8 +299,8 @@ impl SemanticEditor {
         self.sync_selection_utf16(&self.snapshot(cx));
         match press.hit.kind {
             Kind::Checkbox => {
-                if let Some(edits) = crate::org_syntax::command::checkbox_transaction(
-                    &self.snapshot(cx),
+                if let Some(edits) = self.snapshot(cx).checkbox_edits(
+                    DocumentFormat::from_path(self.session.read(cx).syntax_path()),
                     press.hit.range,
                 ) {
                     self.apply_inline_edits(press.revision, edits, Some(press.hit.range), cx);

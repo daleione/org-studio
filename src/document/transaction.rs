@@ -126,11 +126,13 @@ pub struct DocumentBuffer {
     revision: Revision,
     edit_log: EditLog,
     coordinate_index: Arc<OnceLock<Arc<[CoordinateCheckpoint]>>>,
+    markdown_index: Arc<OnceLock<super::markdown::MarkdownIndex>>,
 }
 
 pub(super) struct PreparedText {
     rope: Rope,
     coordinate_index: Arc<OnceLock<Arc<[CoordinateCheckpoint]>>>,
+    markdown_index: Arc<OnceLock<super::markdown::MarkdownIndex>>,
 }
 
 impl PreparedText {
@@ -141,6 +143,7 @@ impl PreparedText {
         Ok(Self {
             rope: Rope::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text)),
             coordinate_index: Arc::default(),
+            markdown_index: Arc::default(),
         })
     }
 
@@ -154,6 +157,7 @@ impl PreparedText {
             self.rope.clone(),
             revision,
             self.coordinate_index.clone(),
+            self.markdown_index.clone(),
         )
     }
 }
@@ -171,6 +175,7 @@ impl DocumentBuffer {
             revision: Revision::INITIAL,
             edit_log: EditLog::new(capacity).map_err(EditError::EditLog)?,
             coordinate_index: Arc::default(),
+            markdown_index: Arc::default(),
         })
     }
 
@@ -188,6 +193,7 @@ impl DocumentBuffer {
             self.rope.clone(),
             self.revision,
             self.coordinate_index.clone(),
+            self.markdown_index.clone(),
         )
     }
 
@@ -248,6 +254,14 @@ impl DocumentBuffer {
             let _ = index.set(Arc::from(checkpoints));
             index
         });
+        let previous = std::mem::take(&mut self.markdown_index);
+        if let [edit] = transaction.edits.as_slice()
+            && let Some(index) = previous
+                .get()
+                .and_then(|index| index.updated(&self.snapshot(), edit))
+        {
+            let _ = self.markdown_index.set(index);
+        }
         Ok(delta)
     }
 
@@ -268,6 +282,7 @@ impl DocumentBuffer {
         self.rope = prepared.rope;
         self.revision = delta.after;
         self.coordinate_index = prepared.coordinate_index;
+        self.markdown_index = prepared.markdown_index;
         Ok(())
     }
 
@@ -313,11 +328,17 @@ fn transform_coordinate_index(
         utf16_delta: i128,
     }
 
-    let snapshot = DocumentSnapshot::from_rope(document_id, rope.clone(), revision, {
-        let index = Arc::new(OnceLock::new());
-        let _ = index.set(Arc::from(checkpoints));
-        index
-    });
+    let snapshot = DocumentSnapshot::from_rope(
+        document_id,
+        rope.clone(),
+        revision,
+        {
+            let index = Arc::new(OnceLock::new());
+            let _ = index.set(Arc::from(checkpoints));
+            index
+        },
+        Arc::default(),
+    );
     let coordinate_edits = edits
         .iter()
         .map(|edit| {

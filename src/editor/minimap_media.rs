@@ -6,15 +6,30 @@ pub(super) struct MinimapImagePaint {
     pub(super) row_height: f32,
 }
 
-pub(super) fn image_path(document_path: &Path, text: &str) -> Option<PathBuf> {
-    if crate::document::DocumentFormat::from_path(document_path)
-        != crate::document::DocumentFormat::Org
-        || crate::syntax_highlighting::language_for_path(document_path).is_some()
-    {
+pub(super) fn image_path(
+    document_path: &Path,
+    snapshot: &crate::document::DocumentSnapshot,
+    range: crate::document::ByteRange,
+    text: &str,
+    reveals: impl IntoIterator<Item = crate::document::ByteRange>,
+) -> Option<PathBuf> {
+    use crate::document::DocumentFormat;
+    if crate::syntax_highlighting::language_for_path(document_path).is_some() {
         return None;
     }
-    crate::org_syntax::standalone_image_path(text)
-        .map(|source| crate::preview::resolve_image_path(document_path, source))
+    let target = match DocumentFormat::from_path(document_path) {
+        DocumentFormat::Org => crate::org_syntax::standalone_image_path(text)?,
+        DocumentFormat::Markdown => {
+            if reveals
+                .into_iter()
+                .any(|r| r.start < range.end && range.start < r.end)
+            {
+                return None;
+            }
+            snapshot.markdown_index().standalone_image(range, text)?
+        }
+    };
+    Some(crate::preview::resolve_image_path(document_path, target))
 }
 
 pub(super) fn geometry(
@@ -41,11 +56,22 @@ pub(super) fn geometry(
 
 #[cfg(test)]
 mod tests {
-    use super::{geometry, image_path};
+    use super::geometry;
+    fn image_path(path: &Path, text: &str) -> Option<std::path::PathBuf> {
+        let snapshot =
+            crate::document::DocumentSnapshot::from_utf8(text.as_bytes().to_vec()).unwrap();
+        super::image_path(
+            path,
+            &snapshot,
+            crate::document::ByteRange::new(0, text.len() as u64),
+            text,
+            [],
+        )
+    }
     use std::path::Path;
 
     #[test]
-    fn resolves_org_image_rows_but_not_markdown_source() {
+    fn resolves_image_rows_in_their_own_dialect() {
         assert_eq!(
             image_path(
                 Path::new("/tmp/project/note.org"),
@@ -59,6 +85,13 @@ mod tests {
                 "[[file:images/diagram.png]]"
             ),
             None
+        );
+        assert_eq!(
+            image_path(
+                Path::new("/tmp/project/note.md"),
+                "![Diagram](images/diagram.png)"
+            ),
+            Some(std::path::PathBuf::from("/tmp/project/images/diagram.png"))
         );
         assert_eq!(
             image_path(Path::new("/tmp/project/note.org"), "ordinary text"),

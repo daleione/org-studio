@@ -84,17 +84,15 @@ impl MinimapRasterRequest {
                 let mut spans = Vec::new();
                 if let Some(style) = style {
                     spans = highlighter.display_spans(style, &display, range.start, false);
-                    let reveal = crate::editor::presentation::local_reveals(
-                        &display,
-                        range,
-                        self.source_reveals.iter().copied(),
-                    );
-                    let projection = crate::editor::presentation::project_line(
+
+                    let projection = crate::editor::presentation::present_row(
                         &self.path,
-                        &display.text,
+                        &self.snapshot,
+                        range.start,
+                        &display,
                         style,
                         self.display_options,
-                        &reveal,
+                        &self.source_reveals,
                     )
                     .apply(&mut spans);
                     display = display.then(projection);
@@ -259,7 +257,15 @@ pub(super) fn schedule_minimap_raster(
             let text = range
                 .map(|range| bounded_minimap_text(&request.snapshot, range, 1_024))
                 .unwrap_or_default();
-            if let Some(path) = editor_minimap_image_path(&request.path, &text) {
+            if let Some(path) = range.and_then(|r| {
+                editor_minimap_image_path(
+                    &request.path,
+                    &request.snapshot,
+                    r,
+                    &text,
+                    request.source_reveals.iter().copied(),
+                )
+            }) {
                 image_lines.insert(candidate.line);
                 let dimensions = crate::preview::image_dimensions(&path).ok();
                 media.push(crate::editor::minimap::RasterMedia {

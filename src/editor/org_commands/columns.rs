@@ -1,7 +1,8 @@
 //! Column measurements shared by source formatting, resizing and editor layout.
 use super::{MIN_RESIZED_COLUMN_WIDTH, ParsedRow, aligned_row, table_rows_at};
 use crate::document::{
-    ByteOffset, ByteRange, DocumentFormat, DocumentSnapshot, LineIndex, table as source_table,
+    ByteOffset, ByteRange, DocumentFormat, DocumentSnapshot, LineIndex, TextSnapshot,
+    table as source_table,
 };
 use std::hash::{Hash, Hasher};
 
@@ -39,19 +40,48 @@ pub(in crate::editor) fn table_columns(
     format: DocumentFormat,
 ) -> Option<TableColumns> {
     // Geometry covers the whole editing block, even while an outer pipe is missing.
-    let (start, source_rows) = table_rows_at(snapshot, line, |text| {
-        let trimmed = text.trim();
-        trimmed.starts_with('|')
-            || (trimmed.ends_with('|') && source_table::delimiter_offsets(text, format).len() > 1)
-    })?;
+    let table = (format == DocumentFormat::Markdown)
+        .then(|| {
+            snapshot
+                .markdown_index()
+                .table(snapshot.line_content_range(LineIndex(line)).ok()?)
+        })
+        .flatten();
+    let (start, source_rows) = if let Some(range) = table {
+        let first = snapshot.line_index_at(range.start).ok()?.0;
+        let last = snapshot.line_index_at(range.end).ok()?.0;
+        let rows = (first..=last)
+            .map(|i| Some(snapshot.copy_range(snapshot.line_content_range(LineIndex(i)).ok()?)))
+            .collect::<Option<Vec<_>>>()?;
+        (first, rows)
+    } else {
+        table_rows_at(snapshot, line, |text| {
+            let trimmed = text.trim();
+            trimmed.starts_with('|')
+                || (trimmed.ends_with('|')
+                    && source_table::delimiter_offsets(text, format).len() > 1)
+        })?
+    };
     let mut rows = Vec::<ParsedRow>::with_capacity(source_rows.len());
     let mut complete = true;
+    let edges = source_rows
+        .first()
+        .map(|row| source_table::parse_line(row, format))
+        .map(|row| (row.opening_pipe, row.closing_pipe));
     for text in &source_rows {
         let parsed = source_table::parse_line(text, format);
         let expected = rows
             .first()
             .map_or(parsed.cells.len(), |first| first.cells.len());
-        complete = complete && parsed.complete(text, expected);
+        // Missing a previously consistent boundary leaves the grid editable as source.
+        // Tables authored without exterior pipes still have real interior cell boundaries.
+        complete = complete
+            && if table.is_some() {
+                edges == Some((parsed.opening_pipe, parsed.closing_pipe))
+                    && parsed.cells.len() == expected
+            } else {
+                parsed.complete(text, expected)
+            };
         rows.push(ParsedRow::from_line(text, parsed));
     }
     let columns = rows.iter().map(|row| row.cells.len()).max().unwrap_or(0);
@@ -72,7 +102,14 @@ pub(in crate::editor) fn table_columns(
     };
     let widths = table_widths(&rows, columns, format);
     let minimum_widths = minimum_table_widths(&rows, columns, format);
-    let structure = if !complete {
+    // The source table dialect also accepts an unescaped pipe inside a code span.
+    let has_header_rule = rows.get(1).is_some_and(|row| row.separator);
+    let structure = if !complete
+        || (format == DocumentFormat::Markdown
+            && table.is_none()
+            && rows.len() > 1
+            && !has_header_rule)
+    {
         TableStructure::Incomplete
     } else if matches!(rows.as_slice(), [row] if !row.separator && row.cells.iter().all(String::is_empty))
     {

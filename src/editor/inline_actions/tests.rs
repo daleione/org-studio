@@ -72,6 +72,74 @@ fn checkbox_click_updates_statistics_and_undo_preserves_selection(cx: &mut TestA
     assert_eq!(source(&editor, cx), original);
 }
 #[gpui::test]
+fn markdown_checkbox_uses_source_brackets_and_toggles_only_the_selected_task(
+    cx: &mut TestAppContext,
+) {
+    cx.update(init);
+    let original = concat!(
+        "# Errands [0/2]\n",
+        "- [ ] At home\n",
+        "  1. [X] Water plants\n",
+        "  2. [ ] Buy seeds\n",
+        "\n",
+        "> - [x] Return books\n",
+        "\n",
+        "- Label with [ ] inside\n",
+        "`- [ ] inline`\n",
+        "~~~text\n- [ ] example\n~~~\n",
+    );
+    let session = cx.new(|_| {
+        DocumentSession::from_utf8("tasks.md".into(), original.as_bytes().to_vec()).unwrap()
+    });
+    let (editor, cx) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+    cx.simulate_resize(gpui::size(px(700.), px(700.)));
+    cx.run_until_parked();
+    let selection = Selection::new(ByteOffset(5), ByteOffset(2));
+    editor.update(cx, |e, cx| {
+        e.set_selection(selection, cx);
+    });
+    cx.read(|cx| {
+        let e = editor.read(cx);
+        for (line, marker) in [(1, "[ ]"), (2, "[X]"), (3, "[ ]"), (5, "[x]")] {
+            let row = e.hit_rows.iter().find(|r| r.line.0 == line).unwrap();
+            assert!(row.layout.text.contains(marker), "{}", row.layout.text);
+        }
+    });
+    let target = point(&editor, 3, 6, cx);
+    cx.simulate_mouse_move(target, None, Modifiers::default());
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let e = editor.read(cx);
+        let range = e.inline_background_highlight().expect("task hover");
+        assert_eq!(e.snapshot(cx).copy_range(range), "[ ]");
+    });
+    cx.simulate_click(target, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(source(&editor, cx), original.replace("[ ] Buy", "[x] Buy"));
+    cx.read(|cx| assert_eq!(editor.read(cx).selection, selection));
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(source(&editor, cx), original);
+    let checked = point(&editor, 5, 5, cx);
+    cx.simulate_click(checked, Modifiers::default());
+    cx.run_until_parked();
+    let updated = original.replace("[x] Return", "[ ] Return");
+    assert_eq!(source(&editor, cx), updated);
+    for (line, index) in [(7, 14), (8, 4), (10, 3)] {
+        let literal = point(&editor, line, index, cx);
+        cx.simulate_click(literal, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(source(&editor, cx), updated);
+    }
+    let item = point(&editor, 2, 14, cx);
+    cx.simulate_click(item, Modifiers::default());
+    cx.simulate_keystrokes("ctrl-shift-x");
+    cx.run_until_parked();
+    assert_eq!(
+        source(&editor, cx),
+        updated.replace("[X] Water", "[ ] Water")
+    );
+}
+#[gpui::test]
 fn checkbox_drag_never_toggles_even_when_pointer_returns(cx: &mut TestAppContext) {
     cx.update(init);
     let original = "* List\n- [ ] first task\n#+begin_src org\n- [ ] code\n#+end_src\n";

@@ -168,6 +168,12 @@ pub(super) fn publish_frame(
                 row.visual_rows
             })
                 .map(|visual_row| {
+                    if let Some(layout) = &row.hit.formula_layout {
+                        return row
+                            .hit
+                            .display
+                            .display_to_source(layout.line_starts[visual_row]);
+                    }
                     let display = row
                         .hit
                         .layout

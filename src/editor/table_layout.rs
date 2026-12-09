@@ -96,6 +96,9 @@ impl RuledTableRow {
 
 #[derive(Default)]
 pub(super) struct TableLayoutOptions<'a> {
+    pub(super) delimiters: Option<Vec<usize>>,
+    pub(super) objects: &'a [crate::math::FormulaObject],
+    pub(super) line_height: f32,
     pub(super) wrap_width: Option<Pixels>,
     pub(super) preferred_widths_em: Option<&'a [f32]>,
     pub(super) ruled: Option<RuledTableRow>,
@@ -112,6 +115,7 @@ pub(super) struct TableVisualFragment {
     pub(super) x: Pixels,
     pub(super) width: Pixels,
     pub(super) layout: WrappedLine,
+    pub(super) formula_layout: Option<crate::document_preview::inline::InlineLayout>,
     pub(super) delimiter: bool,
     // Separator glyphs are shortened to fit the column, while their source stays intact.
     pub(super) scaled_source: bool,
@@ -134,6 +138,10 @@ impl TableVisualFragment {
             return point(self.x + self.width * fraction, Pixels::ZERO);
         }
         let local = self.local_index(index);
+        if let Some(layout) = &self.formula_layout {
+            return point(self.x, Pixels::ZERO)
+                + layout.position_for_index(local).unwrap_or_default();
+        }
         let position =
             position_in_wrapped_line(&self.layout, local, line_height, bias).unwrap_or_default();
         point(self.x + position.x, position.y)
@@ -145,6 +153,12 @@ impl TableVisualFragment {
                 (f32::from(position.x - self.x) / f32::from(self.width).max(1.)).clamp(0., 1.);
             return self.display_range.start
                 + (fraction * self.display_range.len() as f32).round() as usize;
+        }
+        if let Some(layout) = &self.formula_layout {
+            return self.content_range.start
+                + layout
+                    .index_for_position(position - point(self.x, Pixels::ZERO))
+                    .unwrap_or_else(|i| i);
         }
         let last_y = line_height * self.layout.wrap_boundaries().len();
         let local = self
@@ -164,6 +178,7 @@ impl TableVisualFragment {
 
 pub(crate) struct TableVisualLayout {
     pub(super) fragments: Vec<TableVisualFragment>,
+    pub(super) formula_height: Option<Pixels>,
     pub(super) width: Pixels,
     len: usize,
     pub(super) visual_rows: usize,
@@ -368,6 +383,9 @@ impl TableVisualLayout {
         options: TableLayoutOptions<'_>,
     ) -> Option<Arc<TableVisualLayout>> {
         let TableLayoutOptions {
+            objects,
+            line_height,
+            delimiters,
             wrap_width,
             preferred_widths_em,
             ruled,
@@ -378,7 +396,22 @@ impl TableVisualLayout {
         } = options;
         // Leave room to paint the caret after the final column boundary.
         let wrap_width = wrap_width.map(|width| (width - gpui::px(2.)).max(gpui::px(1.)));
-        let delimiters = crate::document::table::delimiter_offsets(text, columns.format);
+        let mut delimiters = delimiters
+            .unwrap_or_else(|| crate::document::table::delimiter_offsets(text, columns.format));
+        // GFM permits either outer pipe to be omitted. Zero-byte edge fragments
+        // give the native grid a border without consuming a character of source.
+        let virtual_left = columns.format == DocumentFormat::Markdown
+            && ruled.is_some()
+            && !text.trim_start().starts_with('|');
+        let virtual_right = columns.format == DocumentFormat::Markdown
+            && ruled.is_some()
+            && delimiters.last().copied() != text.trim_end().len().checked_sub(1);
+        if virtual_left {
+            delimiters.insert(0, 0);
+        }
+        if virtual_right {
+            delimiters.push(text.len());
+        }
         if delimiters.len() < 2 || columns.widths.is_empty() {
             return None;
         }
@@ -497,11 +530,15 @@ impl TableVisualLayout {
                 delimiter: false,
                 scaled_source: false,
                 projection: None,
+                formula_layout: None,
             });
         }
         let mut x = indent;
         for (column, start) in delimiters.iter().copied().enumerate() {
-            let range = start..start + 1;
+            let virtual_edge =
+                (virtual_left && column == 0) || (virtual_right && column + 1 == delimiters.len());
+            let field_start = start + usize::from(!virtual_edge);
+            let range = start..field_start;
             fragments.push(TableVisualFragment {
                 preview_runs: slice_text_runs(runs, range.clone()),
                 display_range: range.clone(),
@@ -516,9 +553,10 @@ impl TableVisualLayout {
                 delimiter: true,
                 scaled_source: false,
                 projection: None,
+                formula_layout: None,
             });
             let end = delimiters.get(column + 1).copied().unwrap_or(text.len());
-            let range = start + 1..end;
+            let range = field_start..end;
             // Spaces after the closing pipe are outside the grid. Give them their
             // actual advances so a source caret there has a distinct position.
             let after_grid = ruled.is_some() && column + 1 == delimiters.len();
@@ -617,6 +655,23 @@ impl TableVisualLayout {
                         false,
                     )
                 };
+                let cell_objects = super::formulas::in_cell(objects, content_range.clone());
+                let formula_layout = (!cell_objects.is_empty()).then(|| {
+                    let mut rich = super::formulas::shape(
+                        &layout.text,
+                        &preview_runs,
+                        &cell_objects,
+                        f32::from(font_size),
+                        line_height,
+                        (column_layout && wrap_width.is_some()).then_some(text_width),
+                        text_system,
+                    );
+                    rich.set_bounds(Bounds::new(Point::default(), rich.size));
+                    rich
+                });
+                let width_of_content = formula_layout
+                    .as_ref()
+                    .map_or_else(|| layout.width(), |l| l.size.width);
                 let scaled_source = scaled_source || (blank_field && layout.width() > width);
                 if scaled_source {
                     let mut run = runs.first().cloned().unwrap_or_default();
@@ -624,14 +679,14 @@ impl TableVisualLayout {
                     preview_runs = vec![run];
                 }
                 if !column_layout {
-                    width = layout.width();
+                    width = width_of_content;
                 }
                 let alignment_offset = if trim_padding
                     && !separator
                     && raw.len() - raw.trim_start().len() > raw.len() - raw.trim_end().len()
                     && layout.wrap_boundaries().is_empty()
                 {
-                    (text_width - layout.width()).max(Pixels::ZERO)
+                    (text_width - width_of_content).max(Pixels::ZERO)
                 } else {
                     Pixels::ZERO
                 };
@@ -652,6 +707,7 @@ impl TableVisualLayout {
                         width
                     },
                     layout,
+                    formula_layout,
                     delimiter: false,
                     scaled_source,
                     projection,
@@ -666,9 +722,27 @@ impl TableVisualLayout {
         }
         let visual_rows = fragments
             .iter()
-            .map(|fragment| fragment.layout.wrap_boundaries().len() + 1)
+            .map(|fragment| {
+                fragment.formula_layout.as_ref().map_or_else(
+                    || fragment.layout.wrap_boundaries().len() + 1,
+                    |l| l.line_starts.len(),
+                )
+            })
             .max()
             .unwrap_or(1);
+        let formula_height = fragments
+            .iter()
+            .filter_map(|f| f.formula_layout.as_ref())
+            .map(|f| f.line_height)
+            .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        if let Some(height) = formula_height {
+            for layout in fragments
+                .iter_mut()
+                .filter_map(|f| f.formula_layout.as_mut())
+            {
+                layout.line_height = height;
+            }
+        }
         let width = fragments
             .iter()
             .map(|fragment| fragment.x + fragment.width)
@@ -676,6 +750,7 @@ impl TableVisualLayout {
             .unwrap_or_default();
         Some(Arc::new(TableVisualLayout {
             fragments,
+            formula_height,
             width,
             len: text.len(),
             visual_rows,

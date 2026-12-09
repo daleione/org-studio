@@ -46,6 +46,7 @@ enum MenuAction {
     Edit(TableEdit),
     Align,
     Sort,
+    MarkdownSource(bool),
 }
 
 struct MenuItem {
@@ -262,6 +263,10 @@ impl SemanticEditor {
                     reverse: false,
                 }),
                 MenuAction::Align => true,
+                MenuAction::MarkdownSource(_) => {
+                    DocumentFormat::detect(self.session.read(cx).syntax_path())
+                        == Some(DocumentFormat::Markdown)
+                }
             })
             .collect();
         self.dismiss_inline(cx);
@@ -287,9 +292,17 @@ impl SemanticEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(hit) = self.table_cell_hit(event.position, cx) {
+        if let Some(mut hit) = self.table_cell_hit(event.position, cx) {
+            hit.offset = self.hit_test(event.position);
             self.open_table_menu(hit, cx);
             cx.stop_propagation();
+        } else if DocumentFormat::detect(self.session.read(cx).syntax_path())
+            == Some(DocumentFormat::Markdown)
+        {
+            self.set_selection(Selection::caret(self.hit_test(event.position)), cx);
+            self.markdown.menu = Some(event.position);
+            cx.stop_propagation();
+            cx.notify();
         }
     }
 
@@ -317,6 +330,11 @@ impl SemanticEditor {
                 } else {
                     Err("当前光标不在表格中 / No table at point")
                 }
+            }
+            MenuAction::MarkdownSource(whole) => {
+                self.set_selection(Selection::caret(target.offset), cx);
+                self.show_markdown_source(whole, cx);
+                Ok(())
             }
             MenuAction::Sort => unreachable!(),
         };
@@ -439,6 +457,20 @@ fn menu_items() -> Vec<MenuItem> {
             "插入分隔线",
             "Insert separator",
             "⌃C −",
+            2,
+        ),
+        (
+            MenuAction::MarkdownSource(false),
+            "显示当前结构源码",
+            "Show source for current structure",
+            "",
+            2,
+        ),
+        (
+            MenuAction::MarkdownSource(true),
+            "切换全文源码",
+            "Toggle full Markdown source",
+            "",
             2,
         ),
         (MenuAction::Edit(KillRow), "剪切当前行", "Cut row", "⌥⇧↑", 3),

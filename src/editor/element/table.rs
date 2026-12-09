@@ -27,6 +27,10 @@ pub(super) fn paint_table_row(
         }
     }
     for (fragment, repeats) in table.painted_fragments() {
+        if let Some(layout) = &fragment.formula_layout {
+            layout.paint_at(origin + point(fragment.x, px(0.)), window, cx);
+            continue;
+        }
         for visual_row in 0..repeats {
             let _ = crate::document_preview::paint_wrapped(
                 &fragment.layout,

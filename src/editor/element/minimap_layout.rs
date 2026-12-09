@@ -28,7 +28,6 @@ pub(super) struct MinimapLayoutPreparationRequest {
     pub(super) font: gpui::Font,
     pub(super) font_size: Pixels,
     pub(super) theme: crate::theme::Theme,
-    pub(super) fold_markers: Arc<std::collections::HashSet<u64>>,
     table_layouts: crate::editor::table_resize::ResizedTableLayouts,
     table_cache: Arc<std::sync::Mutex<crate::editor::table_layout::TableGeometryCache>>,
 }
@@ -66,7 +65,6 @@ pub(super) fn prepare_minimap_layout_request(
         font: font.clone(),
         font_size_bits: f32::from(font_size).to_bits(),
         content_scale_bits: editor.typography_scale().to_bits(),
-        fold_revision: editor.fold_animation_revision,
         inline_images: editor.inline_image_previews,
         inline_image_overrides: inline_image_overrides.into(),
         inline_image_resource_generation: editor.inline_image_cache.borrow().resource_generation,
@@ -87,7 +85,6 @@ pub(super) fn prepare_minimap_layout_request(
         font,
         font_size,
         theme: *crate::theme::current_theme(),
-        fold_markers: editor.fold_markers.clone(),
         table_layouts: editor.table_resize.layouts.clone(),
         table_cache: editor.minimap.table_cache.clone(),
     })
@@ -186,7 +183,7 @@ pub(super) fn schedule_minimap_layout_preparation(
                 let Some(source_line) = layout.source_line(&request.snapshot, line, None) else {
                     continue;
                 };
-                let folded = request.fold_markers.contains(&line_number);
+                let folded = layout.folds().marker_lines.contains(&line_number);
                 let fallback_style;
                 let line_style = if let Some(style) = styles.line(line_number) {
                     style
@@ -196,18 +193,24 @@ pub(super) fn schedule_minimap_layout_preparation(
                 };
                 let row_wrap_width =
                     editor_block_wrap_width(layout.wrap_width(), line_style.block.as_ref());
-                let mut metrics = line_style.metrics.scaled(content_scale);
+                let mut metrics =
+                    layout.row_metrics(line_number, line_style.metrics, content_scale);
                 let image_enabled = overrides
                     .get(&source_range.start.0)
                     .copied()
                     .unwrap_or(request.key.inline_images);
                 let inline_image_height = (!folded && image_enabled)
-                    .then(|| crate::org_syntax::standalone_image_path(&source_line.display.text))
-                    .flatten()
-                    .and_then(|target| {
-                        let path = crate::preview::resolve_image_path(&request.key.path, target);
-                        crate::preview::image_dimensions(&path).ok()
+                    .then(|| {
+                        crate::editor::minimap_media::image_path(
+                            &request.key.path,
+                            &request.snapshot,
+                            source_range,
+                            &source_line.display.text,
+                            request.key.source_reveals.iter().copied(),
+                        )
                     })
+                    .flatten()
+                    .and_then(|path| crate::preview::image_dimensions(&path).ok())
                     .map(|(width, height)| {
                         // The same rule as the editor's own frame, so an authored
                         // `:width`/`:scale` cannot make the two disagree. There is
@@ -241,25 +244,24 @@ pub(super) fn schedule_minimap_layout_preparation(
                     (table.visual_rows, Vec::new())
                 } else {
                     let mut display = source_line.display;
-                    let reveal = crate::editor::presentation::local_reveals(
-                        &display,
-                        source_line.visible_range,
-                        request.key.source_reveals.iter().copied(),
-                    );
+
                     let mut spans = highlighter.display_spans(
                         line_style,
                         &display,
                         source_line.visible_range.start,
                         false,
                     );
-                    let projection = crate::editor::presentation::project_line(
+                    let mut presentation = crate::editor::presentation::present_row(
                         &request.key.path,
-                        &display.text,
+                        &request.snapshot,
+                        source_line.visible_range.start,
+                        &display,
                         line_style,
                         request.key.display_options,
-                        &reveal,
-                    )
-                    .apply(&mut spans);
+                        &request.key.source_reveals,
+                    );
+                    let objects = std::mem::take(&mut presentation.objects);
+                    let projection = presentation.apply(&mut spans);
                     display = display.then(projection);
                     let text: gpui::SharedString =
                         folded_display_text(display.text.clone(), folded).into();
@@ -286,24 +288,46 @@ pub(super) fn schedule_minimap_layout_preparation(
                     let runs = crate::typography::cjk_runs(&text, runs, line_style.id.font_role());
                     let shaped_font_size = px(f32::from(request.font_size) * metrics.font_scale);
                     let effective_wrap_width = request.key.soft_wrap.then_some(px(row_wrap_width));
-                    let wrapped = text_system
-                        .shape_text(text, shaped_font_size, &runs, effective_wrap_width, None)
-                        .ok()
-                        .and_then(|lines| lines.into_iter().next())
-                        .unwrap_or_default();
-                    let visual_rows = wrapped.wrap_boundaries().len() + 1;
-                    let wrap_starts = (1..visual_rows)
-                        .map(|visual_row| {
-                            let display_index = wrapped
-                                .index_for_position(
-                                    point(px(0.0), px(visual_row as f32 * metrics.line_height)),
-                                    px(metrics.line_height),
-                                )
-                                .unwrap_or_else(|index| index);
-                            display.display_to_source(display_index)
-                        })
-                        .collect::<Vec<_>>();
-                    (visual_rows, wrap_starts)
+                    if !objects.is_empty() {
+                        let layout = crate::editor::formulas::shape(
+                            &text,
+                            &runs,
+                            &objects,
+                            f32::from(shaped_font_size),
+                            metrics.line_height,
+                            effective_wrap_width,
+                            &text_system,
+                        );
+                        metrics.line_height = f32::from(layout.line_height);
+                        (
+                            layout.line_starts.len(),
+                            layout
+                                .line_starts
+                                .iter()
+                                .skip(1)
+                                .map(|i| display.display_to_source(*i))
+                                .collect(),
+                        )
+                    } else {
+                        let wrapped = text_system
+                            .shape_text(text, shaped_font_size, &runs, effective_wrap_width, None)
+                            .ok()
+                            .and_then(|lines| lines.into_iter().next())
+                            .unwrap_or_default();
+                        let visual_rows = wrapped.wrap_boundaries().len() + 1;
+                        let wrap_starts = (1..visual_rows)
+                            .map(|visual_row| {
+                                let display_index = wrapped
+                                    .index_for_position(
+                                        point(px(0.0), px(visual_row as f32 * metrics.line_height)),
+                                        px(metrics.line_height),
+                                    )
+                                    .unwrap_or_else(|index| index);
+                                display.display_to_source(display_index)
+                            })
+                            .collect::<Vec<_>>();
+                        (visual_rows, wrap_starts)
+                    }
                 };
                 layout.update_line_layout(
                     line_number,

@@ -1,3 +1,8 @@
+mod inline;
+mod presentation;
+pub(crate) use inline::parse_markdown_inline;
+pub(crate) use presentation::{MarkdownFace, MarkdownIndex};
+
 /// One Markdown dialect for reading and export; inline contexts disable block extensions.
 pub(crate) const PARSER_OPTIONS: pulldown_cmark::Options =
     pulldown_cmark::Options::ENABLE_STRIKETHROUGH

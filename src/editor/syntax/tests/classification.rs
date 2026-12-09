@@ -83,7 +83,7 @@ fn markdown_fences_follow_commonmark_closing_and_opening_rules() {
         (
             EditorStyleId::CodeBoundary,
             Some(EditorBlockKind::MarkdownFence),
-            4,
+            0,
         ), // ```` close
     ];
     assert_eq!(&nested[..5], &expected[..]);
@@ -115,16 +115,16 @@ fn markdown_fences_follow_commonmark_closing_and_opening_rules() {
         (
             EditorStyleId::CodeBoundary,
             Some(EditorBlockKind::MarkdownFence),
-            4
+            0
         )
     );
 
     // A fence indented by more than three spaces is an indented code block,
-    // not a fence, so it stays plain text.
+    // so the body receives code styling without a fence decoration.
     let indented = styles_for("    ```json\n    { \"a\": 1 }\n    ```\n");
-    for (id, block, _) in indented {
-        assert_eq!(id, EditorStyleId::Plain);
-        assert_eq!(block, None);
+    for (id, block, _) in &indented[..3] {
+        assert_eq!(*id, EditorStyleId::Code);
+        assert_eq!(*block, None);
     }
 }
 
@@ -183,7 +183,7 @@ fn style_snapshot_marks_code_body_without_hiding_boundaries() {
         Some(EditorBlockDecoration {
             kind: EditorBlockKind::Source,
             edge: EditorBlockEdge::Close,
-            body_line: Some(2),
+            body_line: None,
         })
     );
     assert_eq!(styles.lines[3].id, EditorStyleId::Plain);
@@ -228,7 +228,7 @@ fn source_body_line_numbers_are_stable_when_the_viewport_starts_inside_the_block
     assert_eq!(styles.lines[1].block.as_ref().unwrap().body_line, Some(1));
     assert_eq!(styles.lines[2].block.as_ref().unwrap().body_line, Some(2));
     assert_eq!(styles.lines[3].block.as_ref().unwrap().body_line, Some(3));
-    assert_eq!(styles.lines[4].block.as_ref().unwrap().body_line, Some(4));
+    assert_eq!(styles.lines[4].block.as_ref().unwrap().body_line, None);
 
     let middle = EditorStyleSnapshot::for_lines(Path::new("a.org"), &snapshot, 2..3, &cache);
     assert_eq!(middle.lines[0].block.as_ref().unwrap().body_line, Some(2));

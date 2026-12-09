@@ -38,10 +38,63 @@ struct CachedHeadingIndex {
     index: Arc<HeadingIndex>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum HeadingEdge {
+    Before(u64),
+    After(u64),
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct EditorFoldProjection {
     pub(super) hidden_ranges: Vec<std::ops::Range<u64>>,
     pub(super) marker_lines: HashSet<u64>,
+    /// Heading margins suppressed where the outline brings two titles together.
+    pub(super) compact_edges: HashSet<HeadingEdge>,
+}
+
+impl EditorFoldProjection {
+    fn hidden_range_at(&self, line: u64) -> Option<&std::ops::Range<u64>> {
+        let next = self.hidden_ranges.partition_point(|r| r.end <= line);
+        self.hidden_ranges.get(next).filter(|r| r.start <= line)
+    }
+
+    pub(super) fn is_hidden(&self, line: u64) -> bool {
+        self.hidden_range_at(line).is_some()
+    }
+
+    pub(super) fn visible_anchor(&self, line: u64) -> u64 {
+        self.hidden_range_at(line)
+            .map_or(line, |gap| gap.start.checked_sub(1).unwrap_or(gap.end))
+    }
+}
+
+impl super::SemanticEditor {
+    pub(super) fn has_fold_marker(&self, line: u64) -> bool {
+        self.fold_animation
+            .as_ref()
+            .map_or_else(|| self.display_map.folds(), |a| &a.target)
+            .marker_lines
+            .contains(&line)
+    }
+
+    pub(super) fn refresh_fold_view(
+        &mut self,
+        snapshot: &DocumentSnapshot,
+        reveal: Option<std::ops::Range<u64>>,
+        cx: &gpui::App,
+    ) {
+        self.finish_fold_animation();
+        let path = self.session.read(cx).syntax_path();
+        let projection = self.folds.projection_revealing(path, snapshot, reveal);
+        self.apply_fold_view(Arc::new(projection));
+    }
+
+    pub(super) fn apply_fold_view(&mut self, projection: Arc<EditorFoldProjection>) {
+        if self.display_map.set_fold_layout(projection) {
+            self.minimap.cancel_layout_preparation();
+            self.minimap.invalidate_raster();
+        }
+    }
 }
 
 impl EditorFoldState {
@@ -306,10 +359,39 @@ impl EditorFoldState {
         }
         hidden.sort_by_key(|range| range.start);
         let hidden_ranges = merge(hidden);
-        markers.retain(|line| !hidden_ranges.iter().any(|range| range.contains(line)));
+        // A visible ellipsis must still own hidden text after search or navigation reveals a match.
+        markers.retain(|line| {
+            hidden_ranges
+                .binary_search_by_key(&(line + 1), |r| r.start)
+                .is_ok()
+        });
+        let mut compact_edges = HashSet::new();
+        let mut gaps = hidden_ranges.iter().peekable();
+        let mut previous = None;
+        for heading in headings {
+            let line = heading.line;
+            let mut visible_start = line;
+            while let Some(gap) = gaps.next_if(|gap| gap.end <= line) {
+                if gap.end == line {
+                    visible_start = gap.start;
+                }
+            }
+            if gaps.peek().is_some_and(|gap| gap.start <= line) {
+                continue;
+            }
+            if let Some(prior) = previous
+                && prior + 1 == visible_start
+                && (visible_start != line || self.global != GlobalVisibility::All)
+            {
+                compact_edges.insert(HeadingEdge::After(prior));
+                compact_edges.insert(HeadingEdge::Before(line));
+            }
+            previous = Some(line);
+        }
         EditorFoldProjection {
             hidden_ranges,
             marker_lines: markers,
+            compact_edges,
         }
     }
 
@@ -536,10 +618,11 @@ pub(super) fn subtract_ranges(
     let mut output = Vec::new();
     for range in minuend {
         let mut cursor = range.start;
-        for excluded in subtrahend {
-            if excluded.end <= cursor || excluded.start >= range.end {
-                continue;
-            }
+        let first = subtrahend.partition_point(|excluded| excluded.end <= cursor);
+        for excluded in subtrahend[first..]
+            .iter()
+            .take_while(|r| r.start < range.end)
+        {
             if cursor < excluded.start {
                 output.push(cursor..excluded.start.min(range.end));
             }
@@ -583,18 +666,10 @@ mod tests {
         folds.toggle_heading(path, &snapshot, 0);
         let original = folds.projection(path, &snapshot);
         let revealed = folds.projection_revealing(path, &snapshot, Some(2..3));
-        assert!(
-            !revealed
-                .hidden_ranges
-                .iter()
-                .any(|range| range.contains(&2))
-        );
-        assert!(
-            revealed
-                .hidden_ranges
-                .iter()
-                .any(|range| range.contains(&4))
-        );
+        assert!(!revealed.is_hidden(2));
+        assert!(revealed.is_hidden(4));
+        assert_eq!(original.marker_lines, HashSet::from([0]));
+        assert_eq!(revealed.marker_lines, HashSet::from([3]));
         assert_eq!(folds.projection(path, &snapshot), original);
     }
     use super::*;

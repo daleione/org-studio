@@ -128,8 +128,10 @@ impl WorkspaceWindow {
             validate_checkbox_source(&source, expected)?;
             let revision = session.revision();
             let snapshot = session.snapshot();
-            let Some(edits) = crate::org_syntax::command::checkbox_transaction(&snapshot, range)
-            else {
+            let Some(edits) = snapshot.checkbox_edits(
+                crate::document::DocumentFormat::from_path(session.syntax_path()),
+                range,
+            ) else {
                 return Err("Checkbox is no longer present");
             };
             let before = Selection::caret(range.start);

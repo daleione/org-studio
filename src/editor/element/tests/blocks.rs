@@ -16,18 +16,24 @@ fn block_row(edge: EditorBlockEdge, top: f32) -> EditorBlockPaintRow {
 
 #[test]
 fn source_block_chrome_covers_only_the_body() {
-    let segments = editor_block_segments([
-        block_row(EditorBlockEdge::Open, 0.0),
-        block_row(EditorBlockEdge::Body, 28.0),
-        block_row(EditorBlockEdge::Close, 56.0),
-    ]);
-
-    assert_eq!(segments.len(), 1);
-    assert!(segments[0].open);
-    assert!(segments[0].close);
-    assert!(segments[0].active);
-    assert_eq!(segments[0].top, 28.0);
-    assert_eq!(segments[0].bottom, 56.0);
+    for kind in [EditorBlockKind::Source, EditorBlockKind::MarkdownFence] {
+        let rows = [
+            block_row(EditorBlockEdge::Open, 0.0),
+            block_row(EditorBlockEdge::Body, 28.0),
+            block_row(EditorBlockEdge::Close, 56.0),
+        ]
+        .map(|mut row| {
+            row.block.as_mut().unwrap().kind = kind.clone();
+            row
+        });
+        let segments = editor_block_segments(rows);
+        assert_eq!(segments.len(), 1);
+        assert!(segments[0].open);
+        assert!(segments[0].close);
+        assert!(segments[0].active);
+        assert_eq!(segments[0].top, 28.0);
+        assert_eq!(segments[0].bottom, 56.0);
+    }
 }
 
 #[test]
@@ -429,7 +435,7 @@ fn folded_source_run_action_moves_to_the_declaration_and_preserves_feedback(
     view.run_until_parked();
     let button = view.read(|cx| {
         let e = editor.read(cx);
-        assert!(e.fold_markers.contains(&1));
+        assert!(e.has_fold_marker(1));
         assert_eq!(e.source_run_buttons.len(), 1);
         assert_eq!(e.source_copy.buttons.len(), 1);
         let button = e.source_run_buttons[0];
@@ -449,7 +455,7 @@ fn folded_source_run_action_moves_to_the_declaration_and_preserves_feedback(
     view.run_until_parked();
     view.read(|cx| {
         assert!(
-            editor.read(cx).fold_markers.contains(&1),
+            editor.read(cx).has_fold_marker(1),
             "run must not expand the block"
         )
     });
@@ -462,7 +468,7 @@ fn folded_source_run_action_moves_to_the_declaration_and_preserves_feedback(
     view.run_until_parked();
     view.read(|cx| {
         let e = editor.read(cx);
-        assert!(!e.fold_markers.contains(&1));
+        assert!(!e.has_fold_marker(1));
         assert_eq!(e.source_run_buttons.len(), 1);
         let row = e.hit_rows.iter().find(|r| r.line.0 == 2).unwrap();
         let button = e.source_run_buttons[0];

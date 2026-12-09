@@ -130,7 +130,14 @@ impl SemanticEditor {
     }
 
     fn internal_link_offset(&self, target: &str, cx: &Context<Self>) -> Option<ByteOffset> {
-        internal_offset(&self.snapshot(cx), target)
+        let snapshot = self.snapshot(cx);
+        if crate::document::DocumentFormat::detect(self.session.read(cx).syntax_path())
+            == Some(crate::document::DocumentFormat::Markdown)
+            && let Some(id) = target.strip_prefix("[^").and_then(|s| s.strip_suffix(']'))
+        {
+            return snapshot.markdown_index().footnote_offset(id);
+        }
+        internal_offset(&snapshot, target)
     }
 }
 

@@ -269,6 +269,7 @@ pub(in crate::editor) fn apply_swatch_text(
 
 /// Returns theme-independent inline and code semantics for both the editor and
 /// its minimap. Ranges always refer to UTF-8 byte offsets in `text`.
+#[cfg(test)]
 pub(in crate::editor) fn semantic_spans(
     path: &Path,
     text: &str,
@@ -285,26 +286,43 @@ impl super::EditorRowHighlighter<'_> {
         start: crate::document::ByteOffset,
         ruled_body: bool,
     ) -> Vec<EditorSemanticSpan> {
-        row_spans(self.path, &display.text, style, ruled_body, |language| {
-            let len = display.display_to_source(display.text.len());
-            let mut spans = self.block_spans(language, style, start, len);
-            for span in &mut spans {
-                let range = display.display_range(span.start..span.end);
-                span.start = range.start;
-                span.end = range.end;
-            }
-            Some(spans)
-        })
+        row_spans(
+            self.path,
+            &display.text,
+            style,
+            ruled_body,
+            false,
+            |language| {
+                let len = display.display_to_source(display.text.len());
+                let mut spans = self.block_spans(language, style, start, len);
+                for span in &mut spans {
+                    let range = display.display_range(span.start..span.end);
+                    span.start = range.start;
+                    span.end = range.end;
+                }
+                Some(spans)
+            },
+        )
     }
 }
 
-pub(in crate::editor) fn semantic_spans_for_row(
+#[cfg(test)]
+fn semantic_spans_for_row(
     path: &Path,
     text: &str,
     line_style: &EditorLineStyle,
     ruled_body: bool,
 ) -> Vec<EditorSemanticSpan> {
-    row_spans(path, text, line_style, ruled_body, |_| None)
+    row_spans(path, text, line_style, ruled_body, true, |_| None)
+}
+
+pub(in crate::editor) fn base_table_spans(
+    path: &Path,
+    text: &str,
+    style: &EditorLineStyle,
+    ruled: bool,
+) -> Vec<EditorSemanticSpan> {
+    row_spans(path, text, style, ruled, false, |_| None)
 }
 
 fn row_spans(
@@ -312,6 +330,7 @@ fn row_spans(
     text: &str,
     line_style: &EditorLineStyle,
     ruled_body: bool,
+    standalone_inline: bool,
     block: impl FnOnce(&str) -> Option<Vec<CodeHighlightSpan>>,
 ) -> Vec<EditorSemanticSpan> {
     let mut spans = Vec::<(Range<usize>, SpanStyle)>::new();
@@ -352,7 +371,9 @@ fn row_spans(
             .flatten()
             .map(|cell| cell.text_range.clone())
             .chain(table_cells.is_none().then_some(inline_start..text.len()));
-        for range in inline_ranges {
+        for range in
+            inline_ranges.filter(|_| standalone_inline || document_language == Language::Org)
+        {
             let start = spans.len();
             let opaque =
                 collect_inline_semantics(document_language, &text[range.clone()], &mut spans);
@@ -469,7 +490,7 @@ fn row_spans(
 
     // Bare links (GFM autolink extension): recognized schemes in running text.
     // Ranges covered by bracketed links or code/verbatim spans stay untouched.
-    if !verbatim {
+    if !verbatim && (standalone_inline || document_language == Language::Org) {
         let link_ranges: Vec<Range<usize>> = spans
             .iter()
             .filter(|(_, style)| style.link.is_some())
@@ -576,7 +597,7 @@ fn collect_inline_semantics(
 ) -> Vec<Range<usize>> {
     let inline = match language {
         Language::Org => crate::org_syntax::inline::parse(text),
-        Language::Markdown => crate::preview::markdown::parse_markdown_inline(text),
+        Language::Markdown => crate::document::markdown::parse_markdown_inline(text),
     };
     let opaque_ranges = collect_inline_spans(language, text, &inline, spans);
 
@@ -607,7 +628,7 @@ fn collect_inline_semantics(
     opaque_ranges
 }
 
-fn link_color_token(kind: &crate::links::LinkKind) -> EditorColorToken {
+pub(in crate::editor) fn link_color_token(kind: &crate::links::LinkKind) -> EditorColorToken {
     use crate::links::LinkKind;
     match kind {
         LinkKind::External => EditorColorToken::LinkExternal,

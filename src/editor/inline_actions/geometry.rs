@@ -17,52 +17,54 @@ impl SemanticEditor {
             return None;
         }
         let path = self.session.read(cx).syntax_path();
-        if DocumentFormat::from_path(path) != DocumentFormat::Org
-            || crate::syntax_highlighting::language_for_path(path).is_some()
-            || self.is_read_only(cx)
-        {
+        if crate::syntax_highlighting::language_for_path(path).is_some() || self.is_read_only(cx) {
             return None;
         }
         let snapshot = self.snapshot(cx);
         let line_range = snapshot.line_content_range(row.line).ok()?;
-        if line_range.len() > 64 * 1024 {
-            return None;
-        }
-        let text = snapshot.copy_range(line_range);
-        let offset = self.hit_test(position).0.saturating_sub(line_range.start.0) as usize;
-        let query = syntax::SparseEditorStyleSnapshot::query_lines(
-            path,
-            &snapshot,
-            &[row.line.0],
-            &self.syntax_service,
-        );
-        let style = query.snapshot.line(row.line.0)?.id;
-        let (token, kind) = match style {
-            syntax::EditorStyleId::List => crate::org_syntax::command::checkbox_token(&text)
-                .map(|(range, _)| (range, Kind::Checkbox)),
-            syntax::EditorStyleId::Heading(_) => {
-                let tags = syntax::org_tag_ranges(&text);
-                if let (Some(first), Some(last)) = (tags.first(), tags.last())
-                    && offset >= first.start
-                    && offset < last.end
-                {
-                    Some((first.start..last.end, Kind::Tags))
-                } else {
-                    priority_token(&text).map(|range| (range, Kind::Priority))
-                }
+        let at = self.hit_test(position);
+        let (range, kind) = match DocumentFormat::from_path(path) {
+            DocumentFormat::Markdown => {
+                let (range, _) = snapshot.markdown_index().task_marker(line_range)?;
+                (range, Kind::Checkbox)
             }
-            _ => None,
-        }?;
-        if !token.contains(&offset) {
+            DocumentFormat::Org => {
+                if line_range.len() > 64 * 1024 {
+                    return None;
+                }
+                let text = snapshot.copy_range(line_range);
+                let offset = at.0.saturating_sub(line_range.start.0) as usize;
+                let (token, kind) =
+                    self.org_inline_token(path, &snapshot, row.line, &text, offset)?;
+                (
+                    ByteRange::new(
+                        line_range.start.0 + token.start as u64,
+                        line_range.start.0 + token.end as u64,
+                    ),
+                    kind,
+                )
+            }
+        };
+        if at < range.start
+            || at > range.end
+            || range.start < row.range.start
+            || range.end > row.range.end
+        {
             return None;
         }
-        let start = row.display.source_to_display(
-            token.start + line_range.start.0.saturating_sub(row.range.start.0) as usize,
-        );
-        let end = row.display.source_to_display(
-            token.end + line_range.start.0.saturating_sub(row.range.start.0) as usize,
-        );
-        let (start, end) = row.positions_for_display_range(start..end)?;
+        let local = |at: ByteOffset| {
+            row.display
+                .source_to_display((at.0 - row.range.start.0) as usize)
+        };
+        let (start, end) = row.positions_for_display_range(local(range.start)..local(range.end))?;
+        let relative = position - gpui::point(row.text_origin_x, row.origin_y);
+        if relative.y < start.y
+            || relative.y >= end.y + row.line_height
+            || (relative.y < start.y + row.line_height && relative.x < start.x)
+            || (relative.y >= end.y && relative.x >= end.x)
+        {
+            return None;
+        }
         // Anchor a wrapped token to the visual segment under the pointer.
         let y = if start.y == end.y {
             row.origin_y + start.y
@@ -77,17 +79,46 @@ impl SemanticEditor {
             position.x
         };
         Some(Hit {
-            range: ByteRange::new(
-                line_range.start.0 + token.start as u64,
-                line_range.start.0 + token.end as u64,
-            ),
-            source: text.get(token)?.to_owned(),
+            range,
+            source: snapshot.copy_range(range),
             kind,
             bounds: Bounds::new(
                 gpui::point(x, y),
                 gpui::size((end.x - start.x).max(px(10.)), row.line_height),
             ),
         })
+    }
+    fn org_inline_token(
+        &self,
+        path: &std::path::Path,
+        snapshot: &DocumentSnapshot,
+        line: LineIndex,
+        text: &str,
+        offset: usize,
+    ) -> Option<(std::ops::Range<usize>, Kind)> {
+        let query = syntax::SparseEditorStyleSnapshot::query_lines(
+            path,
+            snapshot,
+            &[line.0],
+            &self.syntax_service,
+        );
+        let style = query.snapshot.line(line.0)?.id;
+        match style {
+            syntax::EditorStyleId::List => crate::org_syntax::command::checkbox_token(text)
+                .map(|(range, _)| (range, Kind::Checkbox)),
+            syntax::EditorStyleId::Heading(_) => {
+                let tags = syntax::org_tag_ranges(text);
+                if let (Some(first), Some(last)) = (tags.first(), tags.last())
+                    && offset >= first.start
+                    && offset < last.end
+                {
+                    Some((first.start..last.end, Kind::Tags))
+                } else {
+                    priority_token(text).map(|range| (range, Kind::Priority))
+                }
+            }
+            _ => None,
+        }
     }
     pub(in crate::editor) fn inline_overlay(
         &mut self,

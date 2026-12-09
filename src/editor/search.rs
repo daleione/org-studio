@@ -26,21 +26,13 @@ impl SemanticEditor {
             return;
         }
         let snapshot = self.snapshot(cx);
-        let path = self.session.read(cx).path().to_owned();
-        let base = self.folds.projection(&path, &snapshot);
-        if self.search_fold_origin.is_none() {
-            self.search_fold_origin = Some(base.clone());
-        }
         let previous = self.search_current;
         self.search_ranges = ranges;
         self.search_current = current;
-        self.invalidate_search_display(&snapshot, previous.into_iter().chain(current));
+        self.invalidate_revealed_ranges(&snapshot, previous.into_iter().chain(current));
         let reveal = current
             .map(|range| snapshot.line_of_byte(range.start)..snapshot.line_of_byte(range.end) + 1);
-        let projection = self.folds.projection_revealing(&path, &snapshot, reveal);
-        self.finish_fold_animation();
-        self.display_map.set_hidden_ranges(projection.hidden_ranges);
-        self.fold_markers = Arc::new(projection.marker_lines);
+        self.refresh_fold_view(&snapshot, reveal, cx);
         if let Some(range) = current {
             self.scroll_to_source_offset(range.start, cx);
             self.pending_search_reveal = true;
@@ -53,17 +45,14 @@ impl SemanticEditor {
         self.search_ranges = Arc::from([]);
         let current = self.search_current.take();
         let snapshot = self.snapshot(cx);
-        self.invalidate_search_display(&snapshot, current);
-        if self.search_fold_origin.take().is_some() && cancel {
-            let path = self.session.read(cx).path().to_owned();
-            let projection = self.folds.projection(&path, &snapshot);
-            self.display_map.set_hidden_ranges(projection.hidden_ranges);
-            self.fold_markers = Arc::new(projection.marker_lines);
+        self.invalidate_revealed_ranges(&snapshot, current);
+        if current.is_some() && cancel {
+            self.refresh_fold_view(&snapshot, None, cx);
         }
         cx.notify();
     }
 
-    fn invalidate_search_display(
+    pub(super) fn invalidate_revealed_ranges(
         &mut self,
         snapshot: &DocumentSnapshot,
         ranges: impl IntoIterator<Item = ByteRange>,
