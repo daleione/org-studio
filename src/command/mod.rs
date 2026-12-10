@@ -92,6 +92,8 @@ pub enum BuiltinCommand {
     CloseDocument,
     SwitchBuffer,
     FileOverview,
+    DocumentLocation,
+    DocumentName,
     NavigateBack,
     NavigateForward,
     CloseBuffer,

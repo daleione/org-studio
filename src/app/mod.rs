@@ -33,6 +33,8 @@ mod command_line;
 mod command_window;
 mod component;
 mod derived;
+mod document_location;
+pub use document_location::ShowDocumentLocation;
 mod document_name;
 mod echo_area;
 pub(crate) mod export_ui;
@@ -50,6 +52,7 @@ mod home;
 mod image_viewer;
 mod menus;
 mod mysql_ui;
+mod name_match;
 pub(crate) use crate::components::native_input;
 pub use menus::application_menus;
 mod overlays;
@@ -294,6 +297,7 @@ impl WorkspaceLoadState {
 
 pub struct WorkspaceWindow {
     document_name: document_name::NameHost,
+    document_location: Option<document_location::Location>,
     pub(crate) file_overview: file_overview::OverviewHost,
     pub(crate) buffers: buffers::BufferHost,
     pub(crate) search: search::SearchHost,

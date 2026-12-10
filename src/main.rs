@@ -251,6 +251,11 @@ fn main() {
                 org_studio::app::LocateCursor,
                 Some("SemanticEditor"),
             ),
+            KeyBinding::new(
+                "cmd-l",
+                org_studio::app::ShowDocumentLocation,
+                Some(DOCUMENT_WORKSPACE_KEY_CONTEXT),
+            ),
             KeyBinding::new("cmd-p", org_studio::app::SwitchBuffer, None),
             KeyBinding::new("cmd-[", org_studio::app::NavigateBack, None),
             KeyBinding::new("cmd-]", org_studio::app::NavigateForward, None),

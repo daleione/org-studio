@@ -426,6 +426,7 @@ impl WorkspaceWindow {
             .session
             .as_ref()
             .map_or("", |state| state.query.read(cx).text.as_str());
+        let query = super::name_match::NameQuery::new(query.trim());
         self.buffers
             .opened_ids()
             .filter_map(|id| {
@@ -439,7 +440,7 @@ impl WorkspaceWindow {
                     .file_path()
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                super::buffers::match_score(&name, &path, query)?;
+                query.score(&name, &path)?;
                 Some(Item {
                     id,
                     name,

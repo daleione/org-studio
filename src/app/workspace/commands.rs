@@ -39,6 +39,7 @@ impl WorkspaceWindow {
             let workspace = workspace.read(cx);
             workspace.search_is_open()
                 || workspace.document_name.is_open()
+                || workspace.location_is_open()
                 || workspace.file_overview_is_open()
                 || workspace.command_line_is_open()
                 || workspace
@@ -284,6 +285,12 @@ impl WorkspaceWindow {
             }
             CommandImplementation::Builtin(BuiltinCommand::SwitchBuffer) => {
                 self.open_buffer_picker(crate::app::buffers::PickerIntent::Switch, cx)
+            }
+            CommandImplementation::Builtin(BuiltinCommand::DocumentLocation) => {
+                self.open_document_location(window, cx)
+            }
+            CommandImplementation::Builtin(BuiltinCommand::DocumentName) => {
+                self.open_document_name(window, cx)
             }
             CommandImplementation::Builtin(BuiltinCommand::FileOverview) => {
                 self.open_file_overview(window, cx)

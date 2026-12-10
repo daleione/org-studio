@@ -14,8 +14,18 @@ fn new_draft(cx: &mut gpui::TestAppContext) -> (Entity<WorkspaceWindow>, &mut Vi
 }
 
 fn open_name(w: &Entity<WorkspaceWindow>, cx: &mut VisualTestContext) {
-    let title = cx.debug_bounds("document-titlebar-filename").unwrap();
-    cx.simulate_click(title.center(), Modifiers::default());
+    if w.read_with(cx, |w, cx| {
+        w.document_session().unwrap().read(cx).is_draft()
+    }) {
+        let title = cx.debug_bounds("document-titlebar-filename").unwrap();
+        cx.simulate_click(title.center(), Modifiers::default());
+    } else {
+        cx.update(|window, app| {
+            w.update(app, |w, cx| {
+                w.dispatch_command("rename-document", window, cx)
+            })
+        });
+    }
     cx.run_until_parked();
     assert!(w.read_with(cx, |w, _| w.document_name.session.is_some()));
 }

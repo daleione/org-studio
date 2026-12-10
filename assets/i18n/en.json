@@ -1,4 +1,10 @@
 {
+  "command.document_location": "Show document location",
+  "command.document_name": "Name or rename document",
+  "files.delete_segment": "Delete preceding path segment",
+  "files.no_matches": "No matching items",
+  "files.unsupported": "This file type cannot be opened here",
+  "files.retry_location": "Retry",
   "editor.json.items": "{n} items",
   "editor.json.item": "{n} item",
   "editor.json.fields": "{n} fields",

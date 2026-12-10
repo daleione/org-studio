@@ -132,6 +132,7 @@ impl WorkspaceWindow {
             .and_then(|style| crate::preview::PreviewStyleId::parse(&style));
         let mut workspace = Self {
             document_name: Default::default(),
+            document_location: None,
             file_overview: super::file_overview::OverviewHost::default(),
             language: preview_settings.language,
             focus_handle: None,

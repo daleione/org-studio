@@ -98,6 +98,31 @@ impl NativeInput {
         }
     }
 
+    /// Draw the last shaped text during a dismiss animation, without a focus or input handler.
+    pub(crate) fn text_snapshot(&self) -> impl IntoElement + use<> {
+        let line = self.layout.clone();
+        let caret = self.display_offset(self.selection.end);
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                if let Some(line) = line {
+                    let scroll = (line.x_for_index(caret) - bounds.size.width + px(2.)).max(px(0.));
+                    let origin = point(bounds.left() - scroll, bounds.top());
+                    let _ = line.paint(
+                        origin,
+                        bounds.size.height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            },
+        )
+        .w_full()
+        .h(ui_px(22.))
+    }
+
     pub(crate) fn is_composing(&self) -> bool {
         self.marked.is_some() || self.composition_just_committed
     }
@@ -173,6 +198,17 @@ impl NativeInput {
         self.marked = None;
         cx.notify();
         inserted
+    }
+
+    /// Apply a completion or command edit through the same undo and IME path as typing.
+    pub(crate) fn replace_bytes(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_text_in_range(Some(self.utf16(range)), text, window, cx);
     }
 
     pub(crate) fn key_down(

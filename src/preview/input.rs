@@ -198,6 +198,16 @@ pub(crate) fn document_input() -> (Arc<CommandRegistry>, KeyboardRouter, Context
             BuiltinCommand::SwitchBuffer,
         ),
         (
+            "org-studio.document.location",
+            "Show document location",
+            BuiltinCommand::DocumentLocation,
+        ),
+        (
+            "org-studio.document.name",
+            "Name or rename document",
+            BuiltinCommand::DocumentName,
+        ),
+        (
             "org-studio.workspace.file-overview",
             "Open Files overview",
             BuiltinCommand::FileOverview,
@@ -252,6 +262,8 @@ pub(crate) fn document_input() -> (Arc<CommandRegistry>, KeyboardRouter, Context
             .register_builtin(BuiltinCommandSpec {
                 name: name.into(),
                 aliases: match command {
+                    BuiltinCommand::DocumentLocation => &["document-location"],
+                    BuiltinCommand::DocumentName => &["rename-document"],
                     BuiltinCommand::FileOverview => &["file-overview", "overview"],
                     BuiltinCommand::SwitchBuffer => {
                         &["switch-to-buffer", "list-buffers", "quick-open"]

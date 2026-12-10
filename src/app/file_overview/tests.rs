@@ -1046,6 +1046,10 @@ fn titlebar_and_card_clicks_work_and_emacs_picker_stays_available(cx: &mut gpui:
 
 #[gpui::test]
 fn titlebar_toggle_reverses_returning_on_the_first_click(cx: &mut gpui::TestAppContext) {
+    // A palette change discards the in-flight transition this test is reversing.
+    let _guard = crate::theme::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     cx.update(crate::editor::init);
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
     let doc = draft(&w, "Current.org", "* Keep editing", cx);

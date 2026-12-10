@@ -30,6 +30,18 @@ fn rgb(color: &NSColor) -> u32 {
     (channel(r) << 16) | (channel(g) << 8) | channel(b)
 }
 
+impl NavigationColors {
+    pub(crate) fn file_icon_color(&self, selected: bool, emphasized: bool) -> u32 {
+        if selected {
+            self.selected_foreground
+        } else if emphasized {
+            self.accent
+        } else {
+            self.secondary
+        }
+    }
+}
+
 pub(crate) fn navigation_colors() -> NavigationColors {
     let dark = super::effective_theme_is_dark();
     let palette = Cell::new(NavigationColors {

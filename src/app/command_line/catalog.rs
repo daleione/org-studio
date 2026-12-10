@@ -276,6 +276,20 @@ pub(super) fn entries(commands: &CommandRegistry, context: CatalogContext) -> Ve
             None,
         ),
         (
+            "org-studio.document.location",
+            "document-location",
+            Language::Chinese.text("command.document_location"),
+            Language::English.text("command.document_location"),
+            None,
+        ),
+        (
+            "org-studio.document.name",
+            "rename-document",
+            Language::Chinese.text("command.document_name"),
+            Language::English.text("command.document_name"),
+            None,
+        ),
+        (
             "org-studio.workspace.file-overview",
             "file-overview",
             "文件总览",

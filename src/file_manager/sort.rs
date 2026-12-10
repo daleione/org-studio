@@ -60,7 +60,7 @@ fn collator() -> &'static CollatorBorrowed<'static> {
     &COLLATOR
 }
 
-pub(super) fn compare_entries(left: &FileEntry, right: &FileEntry, spec: SortSpec) -> Ordering {
+pub(crate) fn compare_entries(left: &FileEntry, right: &FileEntry, spec: SortSpec) -> Ordering {
     // Navigation and grouping do not reverse when the value sort reverses.
     let parent_order = (right.kind == EntryKind::Parent).cmp(&(left.kind == EntryKind::Parent));
     let group_order = if spec.directories_first {

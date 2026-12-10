@@ -39,6 +39,10 @@ pub fn application_menus(
                 t("快速打开与跳转…", "Quick open…"),
                 crate::app::SwitchBuffer,
             ),
+            MenuItem::action(
+                language.text("command.document_location"),
+                crate::app::ShowDocumentLocation,
+            ),
             MenuItem::action(t("首页", "Home"), ShowHome),
             MenuItem::separator(),
             MenuItem::action(t("打开…", "Open..."), OpenDocument),

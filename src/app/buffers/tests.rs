@@ -1,4 +1,3 @@
-use super::picker::match_score;
 use super::*;
 use crate::app::status_line::shell::finish_shell_animation;
 use crate::document::{
@@ -817,21 +816,6 @@ fn close_return_keeps_the_document_visible_after_removal(cx: &mut gpui::TestAppC
             assert!(!w.buffers.returning());
         })
     });
-}
-
-#[test]
-fn matching_handles_unicode_case_and_path_ranking() {
-    assert_eq!(match_score("生活.org", "笔记/生活.org", "生活"), Some(800));
-    assert_eq!(
-        match_score("README.md", "project/README.md", "readme.md"),
-        Some(1000)
-    );
-    assert_eq!(
-        match_score("notes.org", "工作/notes.org", "工作"),
-        Some(300)
-    );
-    assert_eq!(match_score("reading-list.md", "", "rdlst"), Some(100));
-    assert_eq!(match_score("notes.org", "", "不存在"), None);
 }
 
 #[gpui::test]

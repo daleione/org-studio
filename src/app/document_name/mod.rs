@@ -57,6 +57,15 @@ impl WorkspaceWindow {
                 .is_some_and(|doc| !doc.read(cx).is_generated())
     }
 
+    pub(super) fn prepare_title_input(&mut self, cx: &mut Context<Self>) {
+        self.close_search(false, cx);
+        self.close_command_line(cx);
+        self.dismiss_buffer_panel(cx);
+        self.end_prefix(cx);
+        self.cancel_pending_document_focus(cx);
+        self.status.dismiss_popover();
+    }
+
     pub(super) fn open_document_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document_name.session.is_some() {
             self.cancel_document_name(cx);
@@ -65,6 +74,7 @@ impl WorkspaceWindow {
         if !self.document_name_available(cx) {
             return;
         }
+        self.close_document_location(false, cx);
         let document = self.document_session().unwrap().clone();
         let (name, extension) = {
             let doc = document.read(cx);
@@ -84,12 +94,7 @@ impl WorkspaceWindow {
             };
             (stem, extension)
         };
-        self.close_search(false, cx);
-        self.close_command_line(cx);
-        self.dismiss_buffer_panel(cx);
-        self.end_prefix(cx);
-        self.cancel_pending_document_focus(cx);
-        self.status.dismiss_popover();
+        self.prepare_title_input(cx);
         let input = cx.new(|cx| {
             let mut input = NativeInput::new(
                 InputConfig {

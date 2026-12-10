@@ -85,6 +85,10 @@ pub(crate) struct FileManagerHost {
 }
 
 impl FileManagerHost {
+    pub(super) fn directories(&self) -> &DirectoryStore {
+        &self.directories
+    }
+
     pub(crate) fn new(sidebar_width: u16) -> Self {
         Self {
             directory_watch: None,
@@ -263,7 +267,7 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    fn request_file_directory(
+    pub(super) fn request_file_directory(
         &mut self,
         directory: PathBuf,
         refresh: bool,
@@ -288,7 +292,16 @@ impl WorkspaceWindow {
                 }
                 this.file_manager.directory_tasks.remove(&request.directory);
                 this.commit_dired_directory(&request.directory, cx);
-                this.rebuild_file_tree(cx);
+                this.update_location_candidates(&request.directory);
+                if this
+                    .file_manager
+                    .tree
+                    .model
+                    .active_directories()
+                    .contains(&request.directory)
+                {
+                    this.rebuild_file_tree(cx);
+                }
                 this.sync_file_directory_watches(cx);
                 if this
                     .file_manager

@@ -25,6 +25,11 @@ impl WorkspaceWindow {
         if self.content_route == ContentRoute::Document && self.file_manager.sidebar_visible {
             active.extend(self.file_manager.tree.model.active_directories());
         }
+        if self.location_is_open()
+            && let Some(location) = &self.document_location
+        {
+            active.insert(location.directory.clone());
+        }
         self.file_manager.directories.retain_active(&active);
         self.file_manager
             .directory_tasks

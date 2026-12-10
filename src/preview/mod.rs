@@ -202,6 +202,10 @@ pub(crate) fn supports_document_path(path: &std::path::Path) -> bool {
     DocumentFormat::detect(path).is_some() || is_editor_only_document(path)
 }
 
+pub(crate) fn supports_workspace_path(path: &std::path::Path) -> bool {
+    supports_document_path(path) || supports_image_path(path)
+}
+
 pub fn is_supported_image(path: &std::path::Path) -> bool {
     path.is_file() && supports_image_path(path)
 }

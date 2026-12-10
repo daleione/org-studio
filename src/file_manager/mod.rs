@@ -17,5 +17,6 @@ pub use scan::{ScanError, ScanResult, scan_directory, scan_directory_cancellable
 pub use session::{
     DiredSession, FileAnchor, NavigationCommit, NavigationLoad, PresentationSignature,
 };
+pub(crate) use sort::compare_entries;
 pub use sort::{SortDirection, SortKey, SortSpec};
 pub use tree::{FileTree, TreeMemory, TreeRow, TreeRowKind, TreeSelection};

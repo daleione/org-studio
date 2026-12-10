@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::name_match::NameQuery;
 use crate::app::native_input::{InputConfig, InputEvent, NativeInput};
 use gpui::{AppContext, Window};
 
@@ -10,34 +11,6 @@ pub(crate) struct Candidate {
     pub path: String,
     pub dirty: bool,
     pub current: bool,
-}
-
-pub(crate) fn match_score(name: &str, path: &str, query: &str) -> Option<u16> {
-    let q = query.trim().to_lowercase();
-    let name = name.to_lowercase();
-    if q.is_empty() {
-        return Some(0);
-    }
-    if name == q {
-        return Some(1000);
-    }
-    if name.starts_with(&q) {
-        return Some(800);
-    }
-    if name.contains(&q) {
-        return Some(600);
-    }
-    if path.to_lowercase().contains(&q) {
-        return Some(300);
-    }
-    let mut chars = q.chars();
-    let mut next = chars.next();
-    for c in name.chars() {
-        if next == Some(c) {
-            next = chars.next();
-        }
-    }
-    next.is_none().then_some(100)
 }
 
 fn shortcut_number(key: &str) -> Option<usize> {
@@ -229,9 +202,10 @@ impl WorkspaceWindow {
                     }),
             );
         }
+        let query = NameQuery::new(query.trim());
         let mut scored = items
             .into_iter()
-            .filter_map(|c| match_score(&c.name, &c.path, query).map(|score| (score, c)))
+            .filter_map(|c| query.score(&c.name, &c.path).map(|score| (score, c)))
             .collect::<Vec<_>>();
         scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         scored.into_iter().map(|(_, c)| c).collect()
@@ -255,6 +229,7 @@ impl WorkspaceWindow {
                 .unwrap_or_default(),
             crate::app::PaneSurface::Reading => Vec::new(),
         };
+        let query = NameQuery::new(query.trim());
         let mut parents: Vec<(u16, String)> = Vec::new();
         let mut matches = Vec::new();
         for heading in entries {
@@ -271,7 +246,7 @@ impl WorkspaceWindow {
                 .join(" › ");
             let name = heading.title.to_string();
             parents.push((heading.level, name.clone()));
-            if let Some(score) = match_score(&name, &path, query) {
+            if let Some(score) = query.score(&name, &path) {
                 matches.push((
                     score,
                     Candidate {
@@ -550,11 +525,13 @@ impl WorkspaceWindow {
         let request = self.buffers.file_request;
         self.buffers.file_candidates.clear();
         let load = cx.background_executor().spawn(async move {
+            let show_hidden = !query.is_empty();
+            let query = NameQuery::new(query.trim());
             let mut entries = std::fs::read_dir(directory)?
                 .filter_map(Result::ok)
                 .filter_map(|entry| {
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    if query.is_empty() && name.starts_with('.') {
+                    if !show_hidden && name.starts_with('.') {
                         return None;
                     }
                     let path = entry.path();
@@ -562,7 +539,7 @@ impl WorkspaceWindow {
                     if !directory && !crate::preview::is_supported_document(&path) {
                         return None;
                     }
-                    let score = match_score(&name, "", &query)?;
+                    let score = query.score(&name, "")?;
                     Some((
                         !directory,
                         std::cmp::Reverse(score),

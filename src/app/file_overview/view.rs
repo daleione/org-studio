@@ -14,19 +14,9 @@ use unicode_segmentation::UnicodeSegmentation;
 pub(crate) fn toolbar_button(entity: Entity<WorkspaceWindow>) -> gpui::Stateful<gpui::Div> {
     let theme = current_theme();
     let accessible_entity = entity.clone();
-    div()
-        .id("document-titlebar-file-overview")
-        .debug_selector(|| "document-titlebar-file-overview".into())
+    crate::app::render::titlebar_button("document-titlebar-file-overview")
         .role(Role::Button)
         .aria_label("文件总览 / Open Files")
-        .size(px(32.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(rgb(theme.background_alt))
-        .cursor_pointer()
-        .hover(|style| style.bg(rgb(theme.code_active_background)))
         .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
             accessible_entity.update(cx, |this, cx| this.open_file_overview(window, cx));
         })

@@ -1,4 +1,10 @@
 {
+  "command.document_location": "显示文档位置",
+  "command.document_name": "命名或重命名文档",
+  "files.delete_segment": "删除上一段路径",
+  "files.no_matches": "没有匹配的项目",
+  "files.unsupported": "此文件类型无法在这里打开",
+  "files.retry_location": "重试",
   "editor.json.items": "{n} 项",
   "editor.json.item": "{n} 项",
   "editor.json.fields": "{n} 个字段",

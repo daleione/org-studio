@@ -494,13 +494,8 @@ impl WorkspaceWindow {
         } else {
             theme.foreground
         };
-        let icon_color = if selected && focused {
-            colors.selected_foreground
-        } else if entry.is_directory() || active {
-            colors.accent
-        } else {
-            colors.secondary
-        };
+        let icon_color =
+            colors.file_icon_color(selected && focused, entry.is_directory() || active);
         let h = ui_px(if row.depth == 0 { 32. } else { 28. });
         let id = entry.id;
         let is_directory = entry.is_directory();

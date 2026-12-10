@@ -659,9 +659,7 @@ impl WorkspaceWindow {
         if entry.is_directory() {
             self.file_manager.tree.model.toggle(entry.id);
             self.rebuild_file_tree(cx);
-        } else if crate::preview::supports_document_path(&entry.path)
-            || crate::preview::supports_image_path(&entry.path)
-        {
+        } else if crate::preview::supports_workspace_path(&entry.path) {
             self.file_manager.tree.pending_open = Some((entry.path.to_path_buf(), focus_editor));
             self.open(entry.path.to_path_buf(), cx);
         } else if focus_editor

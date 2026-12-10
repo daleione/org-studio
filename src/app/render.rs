@@ -25,39 +25,29 @@ use crate::{
 use super::export_ui::render_export_panel;
 use super::overlays::dired_help_window;
 
-fn sidebar_icon(color: u32) -> gpui::Svg {
-    svg()
-        .debug_selector(|| "document-titlebar-sidebar-icon".to_owned())
-        .data(include_bytes!("assets/sidebar.svg"))
-        .w(px(19.0))
-        .h(px(16.0))
-        .text_color(rgb(color))
+const TITLEBAR_BUTTON_SIZE: f32 = 32.;
+
+pub(super) fn titlebar_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    let theme = current_theme();
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .size(px(TITLEBAR_BUTTON_SIZE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(rgb(theme.background_alt))
+        .cursor_pointer()
+        .hover(move |style| style.bg(rgb(theme.code_active_background)))
 }
 
-fn minimap_icon(color: u32) -> gpui::Svg {
+fn titlebar_icon(id: &'static str, data: &'static [u8], color: u32) -> gpui::Svg {
     svg()
-        .debug_selector(|| "document-titlebar-minimap-icon".to_owned())
-        .data(include_bytes!("assets/minimap.svg"))
-        .w(px(19.0))
-        .h(px(16.0))
-        .text_color(rgb(color))
-}
-
-fn export_icon(color: u32) -> gpui::Svg {
-    svg()
-        .debug_selector(|| "document-titlebar-export-icon".to_owned())
-        .data(include_bytes!("assets/export.svg"))
-        .w(px(19.0))
-        .h(px(16.0))
-        .text_color(rgb(color))
-}
-
-fn agenda_icon(color: u32) -> gpui::Svg {
-    svg()
-        .debug_selector(|| "document-titlebar-agenda-icon".to_owned())
-        .data(include_bytes!("assets/agenda.svg"))
-        .w(px(19.0))
-        .h(px(16.0))
+        .debug_selector(move || id.to_owned())
+        .data(data)
+        .w(px(19.))
+        .h(px(16.))
         .text_color(rgb(color))
 }
 
@@ -83,29 +73,47 @@ pub(crate) fn theme_toggle_button(
     mode: ThemeMode,
 ) -> gpui::Stateful<gpui::Div> {
     let theme = current_theme();
-    let toggle_workspace = workspace;
-    div()
-        .id("document-titlebar-theme-toggle")
-        .debug_selector(|| "document-titlebar-theme-toggle".to_owned())
-        .size(px(32.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(rgb(theme.background_alt))
-        .cursor_pointer()
-        .hover(move |style| style.bg(rgb(theme.code_active_background)))
+    titlebar_button("document-titlebar-theme-toggle")
         .child(theme_icon(mode, theme.foreground))
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
             cx.stop_propagation();
-            toggle_workspace.update(cx, |this, cx| this.cycle_theme_mode(cx));
+            workspace.update(cx, |this, cx| this.cycle_theme_mode(cx));
         })
+}
+
+/// Window controls share the title row until they would squeeze out the path field.
+#[derive(Clone, Copy)]
+pub(super) struct TitlebarLayout {
+    width: f32,
+    leading: f32,
+}
+
+impl TitlebarLayout {
+    fn controls_inset(self) -> f32 {
+        (self.leading + 2. * TITLEBAR_BUTTON_SIZE)
+            .max(super::TITLEBAR_TRAILING_INSET + 4. * TITLEBAR_BUTTON_SIZE)
+    }
+
+    fn compact(self) -> bool {
+        self.width - 2. * self.controls_inset() < 204.
+    }
+
+    /// The list can extend below the traffic lights; only the input needs their inset.
+    pub(super) fn location_geometry(self) -> (f32, f32, f32) {
+        let margin = if self.compact() {
+            8.
+        } else {
+            self.controls_inset() + 12.
+        };
+        let width = (self.width - 2. * margin).max(0.);
+        (margin, width, (self.leading - margin).clamp(0., width))
+    }
 }
 
 fn document_titlebar(
     view: &WorkspaceWindow,
     workspace: gpui::Entity<WorkspaceWindow>,
-    titlebar_inset: f32,
+    layout: TitlebarLayout,
     cx: &gpui::App,
 ) -> gpui::Div {
     let sidebar_visible = view.sidebar_visible();
@@ -117,181 +125,143 @@ fn document_titlebar(
     } else {
         view.window_title(cx)
     };
-    let rename_available = view.document_name_available(cx);
+    let title_available = view.document_name_available(cx);
     let theme = current_theme();
-    let sidebar_workspace = workspace.clone();
-    let sidebar_icon_color = if sidebar_visible {
-        theme.foreground
-    } else {
-        theme.quote
-    };
-    let minimap_icon_color = if minimap_visible {
-        theme.foreground
-    } else {
-        theme.quote
-    };
-    let export_workspace = workspace.clone();
-    let export_icon_color = if export_open {
-        theme.foreground
-    } else {
-        theme.quote
-    };
-    let agenda_workspace = workspace.clone();
-    let agenda_icon_color = theme.foreground;
-    // Equal margins keep the title centered in the window, clear of both button groups.
-    let title_inset =
-        (titlebar_inset + 64.0).max(crate::app::TITLEBAR_TRAILING_INSET + 128.0) + 12.0;
-    div()
+    let title_inset = layout.controls_inset() + if layout.compact() { 2. } else { 12. };
+    let bar = div()
         .debug_selector(|| "document-titlebar".to_owned())
         .absolute()
         .top_0()
         .left_0()
         .right_0()
         .h(px(crate::app::TITLEBAR_HEIGHT))
-        .pl(px(titlebar_inset))
         .pr(px(crate::app::TITLEBAR_TRAILING_INSET))
         .flex()
         .items_center()
         .bg(rgb(theme.background))
         .border_b_1()
-        .border_color(rgb(theme.border))
-        .child(
-            div()
-                .id("document-titlebar-sidebar-toggle")
-                .debug_selector(|| "document-titlebar-sidebar-toggle".to_owned())
-                .size(px(32.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(rgb(theme.background_alt))
-                .cursor_pointer()
-                .when(sidebar_visible, |button| {
+        .border_color(rgb(theme.border));
+    if layout.compact() && view.location_is_open() {
+        return bar;
+    }
+    let button =
+        |id,
+         icon_id,
+         data: &'static [u8],
+         highlighted: Option<bool>,
+         action: fn(&mut WorkspaceWindow, &mut Context<WorkspaceWindow>)| {
+            let workspace = workspace.clone();
+            let ink = if highlighted == Some(false) {
+                theme.quote
+            } else {
+                theme.foreground
+            };
+            titlebar_button(id)
+                .when(highlighted == Some(true), |button| {
                     button.bg(rgb(theme.code_active_background))
                 })
-                .hover(move |style| style.bg(rgb(theme.code_active_background)))
-                .child(sidebar_icon(sidebar_icon_color))
+                .child(titlebar_icon(icon_id, data, ink))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
-                    sidebar_workspace.update(cx, |this, cx| this.toggle_sidebar(cx));
-                }),
-        )
-        .child(
-            div()
-                .id("document-titlebar-agenda-toggle")
-                .debug_selector(|| "document-titlebar-agenda-toggle".to_owned())
-                .size(px(32.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(rgb(theme.background_alt))
-                .cursor_pointer()
-                .hover(move |style| style.bg(rgb(theme.code_active_background)))
-                .child(agenda_icon(agenda_icon_color))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    agenda_workspace.update(cx, |this, cx| this.open_agenda(cx));
-                }),
-        )
+                    workspace.update(cx, action);
+                })
+        };
+    bar.pl(px(layout.leading))
+        .child(button(
+            "document-titlebar-sidebar-toggle",
+            "document-titlebar-sidebar-icon",
+            include_bytes!("assets/sidebar.svg"),
+            Some(sidebar_visible),
+            WorkspaceWindow::toggle_sidebar,
+        ))
+        .child(button(
+            "document-titlebar-agenda-toggle",
+            "document-titlebar-agenda-icon",
+            include_bytes!("assets/agenda.svg"),
+            None,
+            WorkspaceWindow::open_agenda,
+        ))
         .child(div().flex_1())
-        .child(
-            div()
-                .id("document-titlebar-export-toggle")
-                .debug_selector(|| "document-titlebar-export-toggle".to_owned())
-                .size(px(32.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(rgb(theme.background_alt))
-                .cursor_pointer()
-                .when(export_open, |button| {
-                    button.bg(rgb(theme.code_active_background))
-                })
-                .hover(move |style| style.bg(rgb(theme.code_active_background)))
-                .child(export_icon(export_icon_color))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    export_workspace.update(cx, |this, cx| this.show_export_panel(cx));
-                }),
-        )
-        .child(
-            div()
-                .id("document-titlebar-minimap-toggle")
-                .debug_selector(|| "document-titlebar-minimap-toggle".to_owned())
-                .size(px(32.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(rgb(theme.background_alt))
-                .cursor_pointer()
-                .when(minimap_visible, |button| {
-                    button.bg(rgb(theme.code_active_background))
-                })
-                .hover(move |style| style.bg(rgb(theme.code_active_background)))
-                .child(minimap_icon(minimap_icon_color))
-                .on_mouse_down(MouseButton::Left, {
-                    let workspace = workspace.clone();
-                    move |_, _, cx| {
-                        cx.stop_propagation();
-                        workspace.update(cx, |this, cx| this.toggle_minimap(cx));
-                    }
-                }),
-        )
+        .child(button(
+            "document-titlebar-export-toggle",
+            "document-titlebar-export-icon",
+            include_bytes!("assets/export.svg"),
+            Some(export_open),
+            WorkspaceWindow::show_export_panel,
+        ))
+        .child(button(
+            "document-titlebar-minimap-toggle",
+            "document-titlebar-minimap-icon",
+            include_bytes!("assets/minimap.svg"),
+            Some(minimap_visible),
+            WorkspaceWindow::toggle_minimap,
+        ))
         .child(super::file_overview::toolbar_button(workspace.clone()))
         .child(theme_toggle_button(workspace.clone(), theme_mode))
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left(px(title_inset))
-                .right(px(title_inset))
-                .h_full()
-                .min_w_0()
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .id("document-titlebar-filename")
-                        .debug_selector(|| "document-titlebar-filename".to_owned())
-                        .min_w_0()
-                        .truncate()
-                        .text_size(ui_px(13.0))
-                        .text_color(rgb(theme.foreground))
-                        .child_text(title)
-                        .when(rename_available, |title| {
-                            let anchor_workspace = workspace.clone();
-                            title
-                                .role(gpui::Role::Button)
-                                .aria_label("命名或重命名文档 / Name or rename document")
-                                .cursor_pointer()
-                                .px(px(5.))
-                                .py(px(3.))
-                                .rounded(px(4.))
-                                .hover(|style| style.bg(rgb(theme.background_alt)))
-                                .child(
-                                    gpui::canvas(
-                                        |_, _, _| (),
-                                        move |bounds, _, _, cx| {
-                                            anchor_workspace.update(cx, |this, _| {
-                                                this.document_name.anchor = bounds
-                                            });
+        .when(!view.location_is_open(), |bar| {
+            bar.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(title_inset))
+                    .right(px(title_inset))
+                    .h_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("document-titlebar-filename")
+                            .debug_selector(|| "document-titlebar-filename".to_owned())
+                            .min_w_0()
+                            .truncate()
+                            .text_size(ui_px(13.0))
+                            .text_color(rgb(theme.foreground))
+                            .child_text(title)
+                            .when(title_available, |title| {
+                                let anchor_workspace = workspace.clone();
+                                title
+                                    .role(gpui::Role::Button)
+                                    .aria_label(format!(
+                                        "{} — {}",
+                                        if view
+                                            .document_session()
+                                            .is_some_and(|s| s.read(cx).is_draft())
+                                        {
+                                            view.language.text("command.document_name")
+                                        } else {
+                                            view.language.text("command.document_location")
                                         },
+                                        view.window_title(cx)
+                                    ))
+                                    .cursor_pointer()
+                                    .px(px(5.))
+                                    .py(px(3.))
+                                    .rounded(px(4.))
+                                    .hover(|style| style.bg(rgb(theme.background_alt)))
+                                    .child(
+                                        gpui::canvas(
+                                            |_, _, _| (),
+                                            move |bounds, _, _, cx| {
+                                                anchor_workspace.update(cx, |this, _| {
+                                                    this.document_name.anchor = bounds
+                                                });
+                                            },
+                                        )
+                                        .absolute()
+                                        .inset_0(),
                                     )
-                                    .absolute()
-                                    .inset_0(),
-                                )
-                                .on_click(move |_, window, cx| {
-                                    workspace
-                                        .update(cx, |this, cx| this.open_document_name(window, cx));
-                                })
-                        }),
-                ),
-        )
+                                    .on_click(move |_, window, cx| {
+                                        workspace.update(cx, |this, cx| {
+                                            this.open_title_input(window, cx)
+                                        });
+                                    })
+                            }),
+                    ),
+            )
+        })
 }
 
 impl Render for WorkspaceWindow {
@@ -302,6 +272,7 @@ impl Render for WorkspaceWindow {
         self.ensure_agenda_runtime(cx);
         self.file_overview_tick(window, cx);
         self.document_name_tick(cx);
+        self.document_location_tick(window, cx);
         self.cursor_spotlight_tick(window, cx);
         // Fullscreen hides the traffic lights, so the titlebar buttons slide
         // to the left edge; windowed mode reserves their slot again.
@@ -317,6 +288,10 @@ impl Render for WorkspaceWindow {
             window.focus(&focus, cx);
         }
         let viewport = window.viewport_size();
+        let titlebar_layout = TitlebarLayout {
+            width: viewport.width.as_f32(),
+            leading: titlebar_inset,
+        };
         let viewport_key = (
             f32::from(viewport.width).to_bits(),
             f32::from(viewport.height).to_bits(),
@@ -516,6 +491,12 @@ impl Render for WorkspaceWindow {
                 if this.mysql_confirmation_capture_key(event, window, cx) {
                     return;
                 }
+                if this.location_is_open() {
+                    if event.keystroke.key != "escape" {
+                        this.finish_location_opening(cx);
+                    }
+                    return;
+                }
                 if this.document_name_capture_key(event, window, cx) {
                     return;
                 }
@@ -596,6 +577,7 @@ impl Render for WorkspaceWindow {
                     && this.buffers.panel.is_none()
                     && !this.file_overview_is_open()
                     && !this.document_name.is_open()
+                    && !this.location_is_open()
                 {
                     this.key_down(event, window, cx);
                 }
@@ -605,6 +587,20 @@ impl Render for WorkspaceWindow {
                     this.activate_generated_line(action.line, cx);
                 },
             ))
+            .when(
+                self.document_name_available(cx)
+                    && self.mysql.confirmation.is_none()
+                    && self.babel_confirmation.is_none(),
+                |view| {
+                    view.on_action(cx.listener(
+                        |this, _: &super::ShowDocumentLocation, window, cx| {
+                            if !this.document_name.is_open() {
+                                this.open_title_input(window, cx);
+                            }
+                        },
+                    ))
+                },
+            )
             .on_action(
                 cx.listener(|this, _: &OpenDocument, window, cx| this.choose_file(window, cx)),
             )
@@ -751,7 +747,7 @@ impl Render for WorkspaceWindow {
                 this.open_dropped_paths(paths, window, cx)
             }))
             .when(show_document_titlebar, |view| {
-                view.child(document_titlebar(self, entity.clone(), titlebar_inset, cx))
+                view.child(document_titlebar(self, entity.clone(), titlebar_layout, cx))
             })
             .child(
                 div()
@@ -889,6 +885,7 @@ impl Render for WorkspaceWindow {
             .children(self.render_overview_preparation(entity.clone(), window, cx))
             .children(self.render_file_overview(window, cx))
             .children(self.render_document_name(window, cx))
+            .children(self.render_document_location(titlebar_layout, window, cx))
             .children(self.cursor_spotlight.clone())
             .children(self.render_mysql_confirmation(window, cx))
             .children(self.render_code_confirmation(window, cx))
@@ -985,11 +982,14 @@ mod tests {
     struct ExportPanelHarness(gpui::Entity<WorkspaceWindow>);
 
     impl Render for TitlebarHarness {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             document_titlebar(
                 self.0.read(cx),
                 self.0.clone(),
-                crate::app::TITLEBAR_LEADING_INSET,
+                TitlebarLayout {
+                    width: window.viewport_size().width.as_f32(),
+                    leading: crate::app::TITLEBAR_LEADING_INSET,
+                },
                 cx,
             )
         }

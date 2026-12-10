@@ -511,8 +511,7 @@ impl WorkspaceWindow {
                 } else if command == C::Open
                     && tree.current().is_some_and(|entry| {
                         !entry.is_directory()
-                            && !crate::preview::supports_document_path(&entry.path)
-                            && !crate::preview::supports_image_path(&entry.path)
+                            && !crate::preview::supports_workspace_path(&entry.path)
                     })
                 {
                     "files.open_default"
