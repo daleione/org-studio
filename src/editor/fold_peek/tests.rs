@@ -216,11 +216,12 @@ fn scroll_stays_in_reader_and_switching_items_starts_at_top(cx: &mut gpui::TestA
     view.simulate_mouse_move(panel.center(), None, Default::default());
     let before = editor.read_with(view, |e, _| e.scroll_y);
     for _ in 0..4 {
-        view.simulate_event(gpui::ScrollWheelEvent {
+        view.simulate_event(gpui::ScrollEvent {
             position: panel.center(),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-3000.))),
             modifiers: Default::default(),
             touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         view.run_until_parked();
     }
@@ -306,11 +307,12 @@ fn wide_literal_lines_scroll_horizontally_while_prose_wraps(cx: &mut gpui::TestA
         view.run_until_parked();
         let panel = view.debug_bounds("editor-fold-peek").unwrap();
         view.simulate_mouse_move(panel.center(), None, Default::default());
-        view.simulate_event(gpui::ScrollWheelEvent {
+        view.simulate_event(gpui::ScrollEvent {
             position: panel.center(),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(-300.), px(0.))),
             modifiers: Default::default(),
             touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         view.run_until_parked();
         editor.read_with(view, |e, _| {

@@ -58,33 +58,33 @@ pub fn run_visual_check(output: PathBuf) {
         crate::theme::set_theme_mode(ThemeMode::Light);
         let loaded = crate::preview::load_document(fixture.join("Notes/planning.org")).unwrap();
         let root = fixture.clone();
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        point(px(30.), px(40.)),
-                        size(px(1200.), px(850.)),
-                    ))),
-                    ..Default::default()
-                },
-                move |_, cx| {
-                    cx.new(|cx| {
-                        let mut workspace = WorkspaceWindow::new();
-                        workspace.file_manager.tree = super::TreeHost::default();
-                        workspace.language = crate::i18n::Language::Chinese;
-                        workspace.theme_mode = ThemeMode::Light;
-                        workspace.minimap_visible = false;
-                        assert!(workspace.apply_load_result(0, Ok(loaded), cx));
-                        workspace.file_manager.sidebar_visible = true;
-                        workspace.set_file_tree_root(root, cx);
-                        workspace.focus_sidebar(cx);
-                        workspace
-                    })
-                },
-            )
-            .unwrap();
+        let window = cx.open_window(
+            WindowOptions {
+                display_id: crate::window_state::requested_display(cx),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(30.), px(40.)),
+                    size(px(1200.), px(850.)),
+                ))),
+                ..Default::default()
+            },
+            move |_, cx| {
+                cx.new(|cx| {
+                    let mut workspace = WorkspaceWindow::new();
+                    workspace.file_manager.tree = super::TreeHost::default();
+                    workspace.language = crate::i18n::Language::Chinese;
+                    workspace.theme_mode = ThemeMode::Light;
+                    workspace.minimap_visible = false;
+                    assert!(workspace.apply_load_result(0, Ok(loaded), cx));
+                    workspace.file_manager.sidebar_visible = true;
+                    workspace.set_file_tree_root(root, cx);
+                    workspace.focus_sidebar(cx);
+                    workspace
+                })
+            },
+        );
         cx.activate(true);
         cx.spawn(async move |cx| {
+            let window = window.await.expect("open diagnostic window");
             if let Err(error) = scenario(window, &fixture, &output, cx).await {
                 eprintln!("file-tree native check failed: {error}");
                 std::process::exit(1);
@@ -103,7 +103,8 @@ async fn advance(
 ) -> Result<(), String> {
     for _ in 0..frames {
         cx.update_window(window.into(), |_, window, cx| {
-            window.simulate_next_frame(cx)
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
         })
         .map_err(|error| error.to_string())?;
         cx.background_executor()

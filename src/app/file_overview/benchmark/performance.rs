@@ -36,34 +36,33 @@ pub(super) fn run(output: PathBuf, count: usize) {
         crate::editor::init(cx);
         crate::typography::init(Default::default(), cx.text_system());
         crate::theme::set_theme_mode(crate::theme::ThemeMode::Light);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        point(px(30.), px(40.)),
-                        size(px(1280.), px(900.)),
-                    ))),
-                    inactive_frame_interval: None,
-                    ..Default::default()
-                },
-                |window, cx| {
-                    cx.new(|cx| {
-                        let mut workspace = WorkspaceWindow::new();
-                        for path in paths {
-                            let loaded =
-                                crate::preview::load_workspace_document(path, false).unwrap();
-                            assert!(workspace.apply_load_result(0, Ok(loaded), cx));
-                        }
-                        let first = workspace.buffers.opened_ids().next().unwrap();
-                        workspace.activate_buffer(first, cx);
-                        window.activate_window();
-                        workspace
-                    })
-                },
-            )
-            .unwrap();
+        let window = cx.open_window(
+            WindowOptions {
+                display_id: crate::window_state::requested_display(cx),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(30.), px(40.)),
+                    size(px(1280.), px(900.)),
+                ))),
+                inactive_frame_interval: None,
+                ..Default::default()
+            },
+            |window, cx| {
+                cx.new(|cx| {
+                    let mut workspace = WorkspaceWindow::new();
+                    for path in paths {
+                        let loaded = crate::preview::load_workspace_document(path, false).unwrap();
+                        assert!(workspace.apply_load_result(0, Ok(loaded), cx));
+                    }
+                    let first = workspace.buffers.opened_ids().next().unwrap();
+                    workspace.activate_buffer(first, cx);
+                    window.activate_window();
+                    workspace
+                })
+            },
+        );
         cx.activate(true);
         cx.spawn(async move |cx| {
+            let window = window.await.expect("open diagnostic window");
             match measure(window, cx).await {
                 Ok(metrics) => {
                     let report = serde_json::json!({

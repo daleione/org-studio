@@ -55,29 +55,37 @@ fn recorded_rounded_boxes_match_the_live_style_painter(cx: &mut gpui::TestAppCon
         },
     );
     let frame = slot.latest().unwrap();
-    let (live, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
-    let recorded = frame
-        .commands
-        .iter()
-        .filter_map(|command| {
-            if let Paint::Quad(quad) = &command.paint {
-                Some(quad)
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
-    assert!(!recorded.is_empty());
-    for quad in recorded {
-        let native = live
-            .iter()
-            .find(|native| {
-                native.background == quad.background && native.border_color == quad.border_color
+    // GPUI can split a rounded fill or border into several GPU quads. Compare the
+    // rendered geometry of the live element and its replay in the same coordinate space.
+    let geometry = |window: &Window| {
+        let fill: gpui::Hsla = rgb(0xff3300).into();
+        let border: gpui::Hsla = rgb(0x112233).into();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|q| q.background.as_solid() == Some(fill) || q.border_color == border)
+            .map(|q| {
+                (
+                    q.bounds,
+                    q.corner_radii,
+                    q.border_widths,
+                    q.background,
+                    q.border_color,
+                    q.bounds.intersect(&q.content_mask.bounds),
+                )
             })
-            .expect("matching live fill or border");
-        assert_eq!(native.corner_radii, quad.corner_radii.scale(scale));
-        assert_eq!(native.border_widths, quad.border_widths.scale(scale));
-    }
+            .collect::<Vec<_>>()
+    };
+    let live = cx.update(|window, _| geometry(window));
+    assert!(!live.is_empty());
+    cx.draw(point(px(0.), px(0.)), frame.bounds.size, move |_, _| {
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, app| frame.paint(bounds, window, app),
+        )
+        .size_full()
+    });
+    assert_eq!(cx.update(|window, _| geometry(window)), live);
 }
 
 #[gpui::test]

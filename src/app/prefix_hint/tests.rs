@@ -135,7 +135,7 @@ fn prefix_scroll_does_not_move_the_document(cx: &mut gpui::TestAppContext) {
         (bounds.center(), 10000.),
         (point(bounds.center().x, bounds.bottom() - px(20.)), -80.),
     ] {
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position,
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
             touch_phase: gpui::TouchPhase::Moved,

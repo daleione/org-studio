@@ -6,7 +6,6 @@ use super::{ContentRoute, WorkspaceWindow};
 use crate::{file_watcher::DirectorySubscriptions, navigation::NavigationCause};
 
 pub(super) struct DirectoryWatch {
-    // Close OS notifications before cancelling their foreground consumer.
     subscriptions: DirectorySubscriptions,
     _task: Task<()>,
     directories: HashSet<PathBuf>,
@@ -30,7 +29,11 @@ impl WorkspaceWindow {
         self.file_manager
             .directory_tasks
             .retain(|directory, _| active.contains(directory));
-        if self.file_manager.directory_watch.is_none() && !active.is_empty() {
+        if active.is_empty() {
+            self.file_manager.directory_watch = None;
+            return;
+        }
+        if self.file_manager.directory_watch.is_none() {
             let (subscriptions, events) = match DirectorySubscriptions::new() {
                 Ok(pair) => pair,
                 Err(error) => {
@@ -39,10 +42,13 @@ impl WorkspaceWindow {
                 }
             };
             let task = cx.spawn(async move |this, cx| {
-                while let Some(mut changes) = events.changed().await {
+                loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(100))
                         .await;
+                    let Some(mut changes) = events.take_changed() else {
+                        continue;
+                    };
                     if this
                         .update(cx, |this, cx| {
                             if let Some(error) = changes.error.take() {

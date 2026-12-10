@@ -128,7 +128,7 @@ fn event_requires_discovery(kind: &notify::EventKind) -> bool {
 
 pub struct FileWatch {
     _watcher: RecommendedWatcher,
-    receiver: async_channel::Receiver<notify::Result<Event>>,
+    receiver: std::sync::mpsc::Receiver<notify::Result<Event>>,
     target: FileWatchTarget,
 }
 
@@ -151,9 +151,9 @@ impl FileWatchTarget {
 
 impl FileWatch {
     pub fn new(target: FileWatchTarget) -> notify::Result<Self> {
-        let (sender, receiver) = async_channel::unbounded();
+        let (sender, receiver) = std::sync::mpsc::channel();
         let mut watcher = notify::recommended_watcher(move |event| {
-            let _ = sender.try_send(event);
+            let _ = sender.send(event);
         })?;
         let watched_path = target.get();
         let parent = watched_path.parent().unwrap_or_else(|| Path::new("."));
@@ -165,18 +165,16 @@ impl FileWatch {
         })
     }
 
-    pub async fn changed(&self) -> Option<PathBuf> {
-        while let Ok(event) = self.receiver.recv().await {
-            let target = self.target.get();
+    /// Collect notifications without registering a GPUI task on the OS callback thread.
+    pub fn try_changed(&self) -> Result<PathBuf, std::sync::mpsc::TryRecvError> {
+        let target = self.target.get();
+        loop {
+            let event = self.receiver.try_recv()?;
             if event.is_ok_and(|event| event.paths.iter().any(|path| same_target(path, &target))) {
-                return Some(target);
+                while self.receiver.try_recv().is_ok() {}
+                return Ok(target);
             }
         }
-        None
-    }
-
-    pub fn drain(&self) {
-        while self.receiver.try_recv().is_ok() {}
     }
 }
 

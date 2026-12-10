@@ -104,6 +104,7 @@ pub fn run_visual_check(output: PathBuf) {
         crate::typography::init(crate::typography::FontSettings::default(), cx.text_system());
         crate::theme::set_theme_mode(crate::theme::ThemeMode::Light);
         let window = cx.open_window(WindowOptions {
+            display_id: crate::window_state::requested_display(cx),
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(30.), px(40.)), size(px(1280.), px(900.))))),
             titlebar: Some(gpui::TitlebarOptions { appears_transparent: true, ..Default::default() }),
             ..Default::default()
@@ -130,9 +131,10 @@ pub fn run_visual_check(output: PathBuf) {
                 });
             }
             workspace
-        })).expect("open native diagnostic window");
+        }));
         cx.activate(true);
         cx.spawn(async move |cx| {
+            let window = window.await.expect("open diagnostic window");
             if let Some(seconds) = std::env::var("ORG_STUDIO_OVERVIEW_INTERACTIVE").ok().and_then(|s| s.parse::<u64>().ok()) {
                 eprintln!("interactive trackpad capture: {seconds} seconds; use the overview normally");
                 pause(cx, seconds * 1000).await;
@@ -168,6 +170,7 @@ fn pump_headless_frame(
         // Supply its missing clock only in this opt-in diagnostic.
         if manual_clock() || window.display(cx).is_none() {
             window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
         }
     })
     .map_err(|e| e.to_string())

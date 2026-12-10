@@ -885,7 +885,7 @@ pub(crate) fn render_table_row(
     div()
         .w_full()
         .when(layout.overflow, |row| {
-            row.on_scroll_wheel(|event, _, cx| {
+            row.on_scroll(|event, _, cx| {
                 let delta = event.delta.pixel_delta(px(16.));
                 if delta.x.abs() > delta.y.abs() {
                     cx.stop_propagation();

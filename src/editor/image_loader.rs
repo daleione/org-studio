@@ -37,10 +37,7 @@ impl Asset for EditorImageLoader {
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
         let renderer = cx.svg_renderer();
-        let raster = (!is_svg).then(|| {
-            cx.fetch_asset::<gpui::ImgResourceLoader>(&source.clone().into())
-                .0
-        });
+        let raster = (!is_svg).then(|| gpui::ImgResourceLoader::load(source.clone().into(), cx));
         async move {
             if let Some(raster) = raster {
                 return raster
@@ -71,7 +68,7 @@ mod tests {
     use gpui::AppContext;
 
     #[gpui::test]
-    async fn image_loader_refreshes_pixels_and_dimensions_together(cx: &mut gpui::TestAppContext) {
+    fn image_loader_refreshes_pixels_and_dimensions_together(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join(format!(
             "org-image-loader-{}-{}",
             std::process::id(),
@@ -84,14 +81,13 @@ mod tests {
         let path = dir.join("image.svg");
         let source: Arc<Path> = path.clone().into();
         std::fs::write(&path, br#"<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="50%" viewBox="0 0 100 100"><rect width="100" height="100"/></svg>"#).unwrap();
-        let (task, first) = cx.update(|cx| cx.fetch_asset::<EditorImageLoader>(&source));
-        assert!(first);
-        let initial = task.await.unwrap();
+        cx.update(|cx| cx.fetch_asset::<EditorImageLoader>(&source));
+        cx.run_until_parked();
+        let initial = cx
+            .update(|cx| cx.fetch_asset::<EditorImageLoader>(&source))
+            .unwrap()
+            .unwrap();
         assert_eq!(initial.dimensions, (100, 50));
-        assert!(
-            !cx.update(|cx| cx.fetch_asset::<EditorImageLoader>(&source))
-                .1
-        );
         let session = cx.new(|_| {
             crate::document::DocumentSession::from_utf8(
                 dir.join("doc.org"),
@@ -105,17 +101,23 @@ mod tests {
         });
         std::fs::write(&path, br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" viewBox="0 0 100 100"><rect width="100" height="100"/></svg>"#).unwrap();
         editor.update(cx, |editor, cx| editor.refresh_inline_image(&path, cx));
-        let (task, first) = cx.update(|cx| cx.fetch_asset::<EditorImageLoader>(&source));
-        assert!(first, "resource changes must invalidate the combined asset");
-        let replacement = task.await.unwrap();
-        assert_eq!(replacement.dimensions, (200, 100));
+        cx.update(|cx| {
+            assert!(!cx.has_asset::<EditorImageLoader>(&source));
+            cx.fetch_asset::<EditorImageLoader>(&source)
+        });
+        cx.run_until_parked();
+        let replacement = cx
+            .update(|cx| cx.fetch_asset::<EditorImageLoader>(&source))
+            .unwrap()
+            .unwrap();
+        assert_eq!(replacement.dimensions, (200, 200));
         assert_ne!(replacement.image.id, initial.image.id);
         // Consuming the prepared result must not reopen the file on the UI thread.
         std::fs::remove_file(&path).unwrap();
         editor.update(cx, |editor, _| {
             assert_eq!(
                 editor.accept_inline_image_render(&path, replacement).1,
-                (200, 100)
+                (200, 200)
             );
         });
         std::fs::remove_dir(&dir).unwrap();

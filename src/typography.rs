@@ -5,8 +5,8 @@ mod text;
 
 pub use settings::FontSettings;
 pub(crate) use text::{
-    FontRole, apply_font_runs, cjk_ranges, cjk_runs, font_overrides, role_text, styled_text,
-    styled_text_with_overrides,
+    FontRole, apply_font_runs, cjk_ranges, cjk_runs, edit_glyphs, font_overrides, role_text,
+    styled_text, styled_text_with_overrides,
 };
 
 const SYSTEM_FONT_FAMILY: &str = ".SystemUIFont";

@@ -131,23 +131,13 @@ pub(super) fn schedule_minimap_layout_preparation(
             .iter()
             .copied()
             .collect::<std::collections::HashMap<_, _>>();
-        let tables = ReadOnlyTableShaper {
-            cache: &request.table_cache,
-            path: &request.key.path,
-            snapshot: &request.snapshot,
-            text_system: &text_system,
-            theme: &request.theme,
-            style: request.key.table_style,
-            font_size: f32::from(request.font_size),
-            display_options: request.key.display_options,
-            reveals: &request.key.source_reveals,
-            resized: &request.table_layouts,
-        };
-
         let highlighter = request
             .syntax_service
             .row_highlighter(&request.key.path, &request.snapshot);
         for chunk_start in (0..line_count).step_by(YIELD_LINE_INTERVAL as usize) {
+            if chunk_start != 0 {
+                scheduler.timer(Duration::ZERO).await;
+            }
             if cancellation_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
                 return None;
             }
@@ -177,6 +167,18 @@ pub(super) fn schedule_minimap_layout_preparation(
             }
             let styles = style_query.snapshot;
 
+            let tables = ReadOnlyTableShaper {
+                cache: &request.table_cache,
+                path: &request.key.path,
+                snapshot: &request.snapshot,
+                text_system: &text_system,
+                theme: &request.theme,
+                style: request.key.table_style,
+                font_size: f32::from(request.font_size),
+                display_options: request.key.display_options,
+                reveals: &request.key.source_reveals,
+                resized: &request.table_layouts,
+            };
             for line_number in source_lines {
                 let line = LineIndex(line_number);
                 let Ok(source_range) = request.snapshot.line_content_range(line) else {
@@ -346,7 +348,6 @@ pub(super) fn schedule_minimap_layout_preparation(
                 );
                 layout.update_line_wrap_starts(line_number, &wrap_starts);
             }
-            scheduler.timer(Duration::from_millis(0)).await;
         }
         Some((layout, request.snapshot, started_at.elapsed()))
     });

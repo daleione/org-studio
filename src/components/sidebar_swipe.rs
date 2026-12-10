@@ -7,7 +7,7 @@ use std::{
 
 use gpui::{
     Axis, Div, HitboxBehavior, InputEvent, Modifiers, ParentElement, Pixels, Point, ScrollDelta,
-    ScrollWheelEvent, Styled, TouchPhase, canvas, div, px,
+    ScrollEvent, Styled, TouchPhase, canvas, div, px,
 };
 
 const AXIS_LOCK_PX: f32 = 8.;
@@ -40,7 +40,7 @@ enum Filtered {
 }
 
 impl AxisFilter {
-    fn filter(&mut self, event: &ScrollWheelEvent, now: Instant) -> Filtered {
+    fn filter(&mut self, event: &ScrollEvent, now: Instant) -> Filtered {
         let ScrollDelta::Pixels(delta) = event.delta else {
             *self = Self::default();
             return Filtered::Pass;
@@ -124,7 +124,7 @@ impl SidebarSwipe {
             canvas(
                 |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
                 move |_, hitbox, window, _| {
-                    window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                    window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                         if !phase.capture()
                             || forwarding.get()
                             || !hitbox.should_handle_scroll(window)
@@ -138,7 +138,7 @@ impl SidebarSwipe {
                             Filtered::Pass => return,
                             Filtered::Hold => {}
                             Filtered::Project(delta, phase) => {
-                                let event = ScrollWheelEvent {
+                                let event = ScrollEvent {
                                     delta: ScrollDelta::Pixels(delta),
                                     touch_phase: phase,
                                     ..event.clone()
@@ -164,7 +164,7 @@ impl SidebarSwipe {
 
     // Only a normalized horizontal start that bubbles past the content can
     // own a sidebar swipe. Nested horizontal scrollers consume their start.
-    pub(crate) fn update(&self, event: &ScrollWheelEvent, visible: bool) -> SwipeOutcome {
+    pub(crate) fn update(&self, event: &ScrollEvent, visible: bool) -> SwipeOutcome {
         let mut contact = self.filter.borrow_mut();
         let ScrollDelta::Pixels(delta) = event.delta else {
             contact.travel = None;
@@ -205,8 +205,8 @@ mod tests {
     use super::*;
     use gpui::{point, px};
 
-    fn event(x: f32, y: f32, phase: TouchPhase) -> ScrollWheelEvent {
-        ScrollWheelEvent {
+    fn event(x: f32, y: f32, phase: TouchPhase) -> ScrollEvent {
+        ScrollEvent {
             delta: ScrollDelta::Pixels(point(px(x), px(y))),
             touch_phase: phase,
             ..Default::default()
@@ -294,12 +294,12 @@ mod tests {
     fn mouse_wheels_modifiers_and_invalid_deltas_do_not_claim_a_swipe() {
         let swipe = SidebarSwipe::default();
         for mut event in [
-            ScrollWheelEvent {
+            ScrollEvent {
                 delta: ScrollDelta::Lines(point(100., 0.)),
                 touch_phase: TouchPhase::Started,
                 ..Default::default()
             },
-            ScrollWheelEvent {
+            ScrollEvent {
                 modifiers: Modifiers {
                     shift: true,
                     ..Default::default()

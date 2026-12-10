@@ -952,7 +952,7 @@ fn home_picker_uses_window_width_and_leaves_no_statusline(cx: &mut gpui::TestApp
 #[gpui::test]
 fn recent_panel_scroll_stays_inside_the_panel(cx: &mut gpui::TestAppContext) {
     use gpui::{point, px, size};
-    let scroll = |position, delta| gpui::ScrollWheelEvent {
+    let scroll = |position, delta| gpui::ScrollEvent {
         position,
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
         touch_phase: gpui::TouchPhase::Moved,

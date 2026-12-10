@@ -63,20 +63,24 @@ pub(super) fn status_icon(icon: StatusIcon) -> impl IntoElement {
                     &[(10., 6.), (10., 11.)],
                 ],
             };
-            let mut path = PathBuilder::stroke(px(1.0));
-            for points in paths {
-                for (index, &(x, y)) in points.iter().enumerate() {
-                    let position = point(bounds.origin.x + px(x), bounds.origin.y + px(y));
-                    if index == 0 {
-                        path.move_to(position);
-                    } else {
-                        path.line_to(position);
+            crate::document_preview::path(
+                window,
+                rgb(super::status_colors().foreground),
+                move || {
+                    let mut path = PathBuilder::stroke(px(1.0));
+                    for points in paths {
+                        for (index, &(x, y)) in points.iter().enumerate() {
+                            let position = point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+                            if index == 0 {
+                                path.move_to(position);
+                            } else {
+                                path.line_to(position);
+                            }
+                        }
                     }
-                }
-            }
-            if let Ok(path) = path.build() {
-                crate::document_preview::path(window, path, rgb(super::status_colors().foreground));
-            }
+                    path
+                },
+            );
         },
     )
     .size(px(15.0))

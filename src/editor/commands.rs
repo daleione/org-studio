@@ -2507,7 +2507,7 @@ impl Render for SemanticEditor {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_scroll_wheel(move |event, _, cx| {
+            .on_scroll(move |event, _, cx| {
                 let line_height = scroll_entity.read(cx).base_line_height();
                 let delta = event.delta.pixel_delta(px(line_height));
                 let handles_horizontal = scroll_entity.update(cx, |this, cx| {

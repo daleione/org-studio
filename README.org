@@ -77,10 +77,8 @@ cargo test
 ./scripts/package-macos.sh      # builds "Org Studio.app" into dist/
 #+end_src
 
-The first build fetches the GUI toolkit from GitHub; later builds are
-incremental.
-
-Org Studio uses GPUI's public APIs without patching the toolkit.
+Use Rust 1.100 or newer (=rustup update stable=). Cargo fetches GPUI 0.3 and
+its macOS platform backend from crates.io.
 
 Use *View → Open Files*, the grid icon in the titlebar, or =M-x file-overview=
 (=overview=) to see open documents. Pinch inward over the document to shrink it

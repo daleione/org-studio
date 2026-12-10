@@ -78,7 +78,7 @@ impl Render for InlinePicker {
                     cx.stop_propagation();
                 }),
             )
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, event, _, cx| {
                 if this.handle_key(event, cx) {
                     cx.stop_propagation();

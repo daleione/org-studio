@@ -461,7 +461,7 @@ impl WorkspaceWindow {
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
             })
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .children(backdrops.into_iter().map(|(bounds, opacity)| {
                 div()
                     .absolute()

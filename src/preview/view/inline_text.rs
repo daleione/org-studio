@@ -311,13 +311,6 @@ impl Element for SizedInlineText {
     }
 }
 
-impl IntoElement for SizedInlineText {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

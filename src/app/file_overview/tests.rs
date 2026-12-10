@@ -984,11 +984,12 @@ fn visible_grid_is_virtualized_and_responsive(cx: &mut gpui::TestAppContext) {
     assert!(cx.debug_bounds("file-overview-card-0").is_some());
     assert!(cx.debug_bounds("file-overview-card-49").is_none());
     let grid = cx.debug_bounds("file-overview-grid").unwrap();
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position: grid.center(),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-20_000.))),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("file-overview-card-0").is_none());
@@ -1457,6 +1458,7 @@ fn theme_toggle_keeps_the_overview_and_repaints_visible_documents(cx: &mut gpui:
     crate::theme::set_theme_mode(crate::theme::ThemeMode::Light);
     cx.update(crate::editor::init);
     let (w, cx) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
+    cx.simulate_resize(size(px(800.), px(500.)));
     w.update(cx, |w, _| w.theme_mode = crate::theme::ThemeMode::Light);
     for index in 0..8 {
         draft(&w, &format!("File-{index}.org"), "* Theme preview", cx);
@@ -1466,11 +1468,12 @@ fn theme_toggle_keeps_the_overview_and_repaints_visible_documents(cx: &mut gpui:
     cx.simulate_input("File");
     cx.run_until_parked();
     let grid = cx.debug_bounds("file-overview-grid").unwrap();
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position: grid.center(),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-100.))),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
     let (query, selected, offset, frames) = cx.update(|window, app| {

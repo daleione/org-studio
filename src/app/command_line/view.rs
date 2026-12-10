@@ -165,7 +165,7 @@ impl WorkspaceWindow {
                 .id("command-line-shell")
                 .debug_selector(|| "command-line-shell".into())
                 .occlude()
-                .on_scroll_wheel(move |event, _, cx| {
+                .on_scroll(move |event, _, cx| {
                     cx.stop_propagation();
                     let pixels = -f32::from(event.delta.pixel_delta(ui_px(CANDIDATE_ROW_HEIGHT)).y);
                     scroll.update(cx, |w, cx| {

@@ -378,7 +378,7 @@ impl super::AgendaHost {
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&self.sidebar_scroll)
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(sidebar_content);
         let sidebar_panel = div()
             .relative()
@@ -535,7 +535,7 @@ impl super::AgendaHost {
             .flex()
             .font_family(ui_family("SF Pro Text"))
             .text_color(rgb(super::style::INK()))
-            .on_scroll_wheel(move |event, _, cx| {
+            .on_scroll(move |event, _, cx| {
                 let outcome = gesture_workspace.update(cx, |this, cx| {
                     let outcome = this.agenda.handle_sidebar_swipe(event, Instant::now());
                     if outcome.visibility_changed {

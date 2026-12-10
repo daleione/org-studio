@@ -477,26 +477,27 @@ fn paint_continuation_markers(
     let bend_offset = (line_height - px(height)) / 2.0 + px(height * 0.72);
     let last_bend_y = origin_y + line_height * (row.visual_rows - 1) + bend_offset;
     let head = px(height * 0.24);
-    let mut arrow = gpui::PathBuilder::stroke(px(stroke));
-    arrow.move_to(point(stem_x, origin_y + line_height - px(1.0)));
-    arrow.line_to(point(stem_x, last_bend_y));
-    for visual_row in 1..row.visual_rows {
-        let bend_y = origin_y + line_height * visual_row + bend_offset;
-        arrow.move_to(point(stem_x, bend_y));
-        arrow.line_to(point(tip_x, bend_y));
-        arrow.move_to(point(tip_x - head, bend_y - head));
-        arrow.line_to(point(tip_x, bend_y));
-        arrow.line_to(point(tip_x - head, bend_y + head));
-    }
-    if let Ok(path) = arrow.build() {
-        let theme = current_theme();
-        let (color, alpha) = if active {
-            (theme.link, 0xcc)
-        } else {
-            (theme.line_number, 0x99)
-        };
-        crate::document_preview::path(window, path, rgba((color << 8) | alpha));
-    }
+    let theme = current_theme();
+    let (color, alpha) = if active {
+        (theme.link, 0xcc)
+    } else {
+        (theme.line_number, 0x99)
+    };
+    let visual_rows = row.visual_rows;
+    crate::document_preview::path(window, rgba((color << 8) | alpha), move || {
+        let mut arrow = gpui::PathBuilder::stroke(px(stroke));
+        arrow.move_to(point(stem_x, origin_y + line_height - px(1.0)));
+        arrow.line_to(point(stem_x, last_bend_y));
+        for visual_row in 1..visual_rows {
+            let bend_y = origin_y + line_height * visual_row + bend_offset;
+            arrow.move_to(point(stem_x, bend_y));
+            arrow.line_to(point(tip_x, bend_y));
+            arrow.move_to(point(tip_x - head, bend_y - head));
+            arrow.line_to(point(tip_x, bend_y));
+            arrow.line_to(point(tip_x - head, bend_y + head));
+        }
+        arrow
+    });
 }
 
 /// Bracket a tall image row around its centered line number.
@@ -566,17 +567,17 @@ fn paint_fold_disclosure(
     openness: f32,
     color: u32,
 ) {
-    let (sin, cos) = (openness * std::f32::consts::FRAC_PI_2).sin_cos();
-    let at = |x: f32, y: f32| center + point(px(x * cos - y * sin), px(x * sin + y * cos));
-    let mut arrow = gpui::PathBuilder::fill();
-    arrow.move_to(at(-2.6, -3.4));
-    arrow.curve_to(at(-1.6, -4.), at(-2.6, -4.55));
-    arrow.line_to(at(4.2, -0.7));
-    arrow.curve_to(at(4.2, 0.7), at(5.4, 0.));
-    arrow.line_to(at(-1.6, 4.));
-    arrow.curve_to(at(-2.6, 3.4), at(-2.6, 4.55));
-    arrow.close();
-    if let Ok(path) = arrow.build() {
-        crate::document_preview::path(window, path, gpui::rgb(color));
-    }
+    crate::document_preview::path(window, gpui::rgb(color), move || {
+        let (sin, cos) = (openness * std::f32::consts::FRAC_PI_2).sin_cos();
+        let at = |x: f32, y: f32| center + point(px(x * cos - y * sin), px(x * sin + y * cos));
+        let mut arrow = gpui::PathBuilder::fill();
+        arrow.move_to(at(-2.6, -3.4));
+        arrow.curve_to(at(-1.6, -4.), at(-2.6, -4.55));
+        arrow.line_to(at(4.2, -0.7));
+        arrow.curve_to(at(4.2, 0.7), at(5.4, 0.));
+        arrow.line_to(at(-1.6, 4.));
+        arrow.curve_to(at(-2.6, 3.4), at(-2.6, 4.55));
+        arrow.close();
+        arrow
+    });
 }

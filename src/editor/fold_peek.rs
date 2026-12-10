@@ -256,7 +256,7 @@ impl SemanticEditor {
                             .id("fold-peek-bridge")
                             .when(below, |s| s.pt(gap))
                             .when(!below, |s| s.pb(gap))
-                            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                            .on_scroll(|_, _, cx| cx.stop_propagation())
                             .on_mouse_move(|_, _, cx| cx.stop_propagation())
                             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                             .child(card),

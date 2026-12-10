@@ -34,10 +34,14 @@ pub(super) fn markdown_fence_backticks(
 pub(super) fn lower_fence_backticks(line: &mut WrappedLine, range: Range<usize>, offset: Pixels) {
     let source = &line.unwrapped_layout;
     let mut runs = source.runs.clone();
-    for glyph in runs.iter_mut().flat_map(|run| &mut run.glyphs) {
-        if range.contains(&glyph.index) {
-            glyph.position.y += offset;
-        }
+    for run in &mut runs {
+        crate::typography::edit_glyphs(&mut run.glyphs, |glyphs| {
+            for glyph in glyphs {
+                if range.contains(&glyph.index) {
+                    glyph.position.y += offset;
+                }
+            }
+        });
     }
     let layout = gpui::WrappedLineLayout {
         unwrapped_layout: Arc::new(gpui::LineLayout {

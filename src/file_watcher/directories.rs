@@ -16,37 +16,22 @@ pub(crate) struct DirectoryChanges {
 
 pub(crate) struct DirectorySubscriptions {
     sender: mpsc::Sender<HashSet<PathBuf>>,
-    signal: async_channel::Sender<()>,
-    pending: Arc<Mutex<DirectoryChanges>>,
-}
-
-impl Drop for DirectorySubscriptions {
-    fn drop(&mut self) {
-        // Close on the owning executor before dropping its consumer task.
-        // Serialize with publish so no OS callback can retain/wake a local
-        // task after the window (or its deterministic test executor) exits.
-        let _pending = self.pending.lock().expect("directory changes lock");
-        self.signal.close();
-    }
 }
 
 pub(crate) struct DirectoryEvents {
-    receiver: async_channel::Receiver<()>,
     pending: Arc<Mutex<DirectoryChanges>>,
 }
 
 impl DirectoryEvents {
-    pub(crate) async fn changed(&self) -> Option<DirectoryChanges> {
-        self.receiver.recv().await.ok()?;
-        Some(std::mem::take(
-            &mut *self.pending.lock().expect("directory changes lock"),
-        ))
+    pub(crate) fn take_changed(&self) -> Option<DirectoryChanges> {
+        let mut pending = self.pending.lock().expect("directory changes lock");
+        (!pending.directories.is_empty() || pending.error.is_some())
+            .then(|| std::mem::take(&mut *pending))
     }
 }
 
 fn publish(
     pending: &Mutex<DirectoryChanges>,
-    signal: &async_channel::Sender<()>,
     directories: impl IntoIterator<Item = PathBuf>,
     error: Option<String>,
 ) {
@@ -55,30 +40,22 @@ fn publish(
     if error.is_some() {
         changes.error = error;
     }
-    let _ = signal.try_send(());
 }
 
 impl DirectorySubscriptions {
     pub(crate) fn new() -> std::io::Result<(Self, DirectoryEvents)> {
         let (sender, commands) = mpsc::channel::<HashSet<PathBuf>>();
-        let (signal, receiver) = async_channel::bounded(1);
         let pending = Arc::new(Mutex::new(DirectoryChanges::default()));
         let events = DirectoryEvents {
-            receiver,
             pending: pending.clone(),
         };
-        let subscriptions = Self {
-            sender,
-            signal: signal.clone(),
-            pending: pending.clone(),
-        };
+        let subscriptions = Self { sender };
         std::thread::Builder::new()
             .name("org-studio-directories".into())
             .spawn(move || {
                 let targets = Arc::new(Mutex::new(HashMap::<PathBuf, HashSet<PathBuf>>::new()));
                 let callback_targets = targets.clone();
                 let callback_pending = pending.clone();
-                let callback_signal = signal.clone();
                 let watcher =
                     notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                         if event
@@ -111,13 +88,13 @@ impl DirectorySubscriptions {
                             ),
                         };
                         if !directories.is_empty() || error.is_some() {
-                            publish(&callback_pending, &callback_signal, directories, error);
+                            publish(&callback_pending, directories, error);
                         }
                     });
                 let mut watcher = match watcher {
                     Ok(watcher) => watcher,
                     Err(error) => {
-                        publish(&pending, &signal, [], Some(error.to_string()));
+                        publish(&pending, [], Some(error.to_string()));
                         return;
                     }
                 };
@@ -144,7 +121,7 @@ impl DirectorySubscriptions {
                             .watch(path, RecursiveMode::NonRecursive)
                             .err()
                             .map(|error| error.to_string());
-                        publish(&pending, &signal, aliases.iter().cloned(), error);
+                        publish(&pending, aliases.iter().cloned(), error);
                     }
                 }
             })?;
@@ -172,8 +149,7 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut watching = HashSet::new();
         while watching.len() < 2 && std::time::Instant::now() < deadline {
-            if events.receiver.try_recv().is_ok() {
-                let changes = std::mem::take(&mut *events.pending.lock().unwrap());
+            if let Some(changes) = events.take_changed() {
                 assert!(changes.error.is_none(), "{:?}", changes.error);
                 watching.extend(changes.directories);
             }
@@ -187,12 +163,11 @@ mod tests {
         std::fs::write(first.join("new.txt"), "value").unwrap();
         let mut received = false;
         while std::time::Instant::now() < deadline {
-            if events.receiver.try_recv().is_ok() {
-                let changes = std::mem::take(&mut *events.pending.lock().unwrap());
-                if changes.directories.contains(&first) {
-                    received = true;
-                    break;
-                }
+            if let Some(changes) = events.take_changed()
+                && changes.directories.contains(&first)
+            {
+                received = true;
+                break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

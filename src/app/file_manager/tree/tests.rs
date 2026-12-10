@@ -5,7 +5,7 @@ use crate::{
     typography::ui_px,
 };
 use gpui::{
-    Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, TouchPhase, VisualTestContext, point,
+    Modifiers, MouseButton, ScrollDelta, ScrollEvent, TouchPhase, VisualTestContext, point,
 };
 
 const ROW_TARGETS: [&str; 4] = [
@@ -102,7 +102,7 @@ fn trackpad(
     y: f32,
     phase: TouchPhase,
 ) {
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position,
         delta: ScrollDelta::Pixels(point(px(x), px(y))),
         touch_phase: phase,

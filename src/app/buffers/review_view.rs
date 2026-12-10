@@ -77,29 +77,29 @@ fn return_hint(focus: gpui::FocusHandle) -> impl IntoElement {
             if !focus.is_focused(window) {
                 return;
             }
-            let mut path = PathBuilder::stroke(ui_px(1.2));
-            for (index, (x, y)) in [(10., 2.), (10., 7.), (2., 7.), (5., 4.)]
-                .into_iter()
-                .enumerate()
-            {
-                let p = point(bounds.origin.x + ui_px(x), bounds.origin.y + ui_px(y));
-                if index == 0 {
-                    path.move_to(p);
-                } else {
-                    path.line_to(p);
+            crate::document_preview::path(window, window.text_style().color, move || {
+                let mut path = PathBuilder::stroke(ui_px(1.2));
+                for (index, (x, y)) in [(10., 2.), (10., 7.), (2., 7.), (5., 4.)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let p = point(bounds.origin.x + ui_px(x), bounds.origin.y + ui_px(y));
+                    if index == 0 {
+                        path.move_to(p);
+                    } else {
+                        path.line_to(p);
+                    }
                 }
-            }
-            path.move_to(point(
-                bounds.origin.x + ui_px(2.),
-                bounds.origin.y + ui_px(7.),
-            ));
-            path.line_to(point(
-                bounds.origin.x + ui_px(5.),
-                bounds.origin.y + ui_px(10.),
-            ));
-            if let Ok(path) = path.build() {
-                crate::document_preview::path(window, path, window.text_style().color);
-            }
+                path.move_to(point(
+                    bounds.origin.x + ui_px(2.),
+                    bounds.origin.y + ui_px(7.),
+                ));
+                path.line_to(point(
+                    bounds.origin.x + ui_px(5.),
+                    bounds.origin.y + ui_px(10.),
+                ));
+                path
+            });
         },
     )
     .size(ui_px(12.))
@@ -386,7 +386,7 @@ impl WorkspaceWindow {
             .role(gpui::Role::Dialog)
             .aria_label(self.review_title(review.kind))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .h(ui_px(HEADER))

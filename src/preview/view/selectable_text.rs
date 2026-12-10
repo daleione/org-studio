@@ -92,14 +92,6 @@ impl Element for ReadingRowScope {
     }
 }
 
-impl IntoElement for ReadingRowScope {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 /// A `StyledText` wrapper that adds browser-like drag selection without changing the text's
 /// semantic styling. Selection belongs to the reading panel, so it survives virtual-list row
 /// recycling and can span multiple rendered rows.
@@ -447,14 +439,6 @@ impl Element for SelectableReadingText {
                 window,
             );
         }
-    }
-}
-
-impl IntoElement for SelectableReadingText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

@@ -1283,7 +1283,7 @@ fn command_line_narrow_shell_scroll_and_noop_are_safe(cx: &mut gpui::TestAppCont
     ] {
         w.update(cx, |w, cx| w.command_query_changed(String::new(), cx));
         for delta in deltas {
-            cx.simulate_event(gpui::ScrollWheelEvent {
+            cx.simulate_event(gpui::ScrollEvent {
                 position: bounds.center(),
                 delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(delta))),
                 touch_phase: gpui::TouchPhase::Moved,
@@ -1304,7 +1304,7 @@ fn command_line_narrow_shell_scroll_and_noop_are_safe(cx: &mut gpui::TestAppCont
         assert_eq!(s.selected, last - 1);
     });
     for _ in 0..20 {
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: bounds.center(),
             delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-80.))),
             touch_phase: gpui::TouchPhase::Moved,

@@ -217,7 +217,7 @@ impl WorkspaceWindow {
             .min_h(px(0.))
             .flex()
             .flex_col()
-            .on_scroll_wheel(move |event, _, cx| {
+            .on_scroll(move |event, _, cx| {
                 let delta = event.delta.pixel_delta(px(16.));
                 if horizontal_scroll.max_offset().x > px(0.) && delta.x.abs() > delta.y.abs() {
                     cx.stop_propagation();

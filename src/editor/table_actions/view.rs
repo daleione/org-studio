@@ -291,7 +291,7 @@ impl SemanticEditor {
                 }
             }))
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(header)
             .child(
                 div()

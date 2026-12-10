@@ -134,14 +134,6 @@ impl SemanticEditor {
     }
 }
 
-impl gpui::IntoElement for EditorElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 pub struct PrepaintState {
     #[cfg(feature = "benchmarks")]
     started_at: Instant,

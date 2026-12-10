@@ -2,6 +2,7 @@
 name = "org-studio"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 publish = false
 description = "A native macOS studio for Org mode and Markdown"
 license = "GPL-3.0-or-later"
@@ -21,9 +22,9 @@ path = "src/bin/file-tree-check.rs"
 required-features = ["visual-check"]
 
 [dependencies]
-# GPUI and the macOS platform backend (zed repo, pinned rev)
-gpui = { git = "https://github.com/zed-industries/zed", rev = "e0f913b07d6a4c4ee4ee27119ec4ea3aadcd35e4" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "e0f913b07d6a4c4ee4ee27119ec4ea3aadcd35e4", features = ["font-kit"] }
+# Native UI and platform backend
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["font-kit"] }
 
 # Document model and parsing
 jiff = { version = "0.2", default-features = false, features = ["std"] }
@@ -94,12 +95,5 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSData", "NSString", "NSGeometry", "NSNotification", "NSOperation", "NSURL"] }
 
 [dev-dependencies]
-# Same rev as the gpui entry above: bump both together.
-gpui = { git = "https://github.com/zed-industries/zed", rev = "e0f913b07d6a4c4ee4ee27119ec4ea3aadcd35e4", features = ["test-support"] }
+gpui = { version = "0.3", features = ["test-support"] }
 syn = { version = "2", features = ["full", "visit"] }
-
-[build-dependencies]
-# gpui_apple compiles gpui as a macOS build dependency. Keep the profiling
-# backend identical in Cargo's host and target dependency graphs so GPUI's
-# profiling attributes resolve to the same tracing implementation.
-profiling = { version = "1", features = ["profile-with-tracing"] }

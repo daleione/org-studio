@@ -932,7 +932,7 @@ pub fn render(
                 current_thumb_top: drag_start.0,
             });
         })
-        .on_scroll_wheel(move |event, window, cx| {
+        .on_scroll(move |event, window, cx| {
             let delta_y = f32::from(event.delta.pixel_delta(px(SCROLL_WHEEL_LINE_PX)).y);
             if delta_y.abs() <= f32::EPSILON {
                 return;

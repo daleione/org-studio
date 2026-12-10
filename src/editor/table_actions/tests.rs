@@ -301,11 +301,12 @@ fn table_menu_wrap_geometry_scroll_and_resize_are_independent(cx: &mut TestAppCo
         );
     });
     let scroll_y = cx.read(|cx| editor.read(cx).scroll_y);
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position: bounds.center(),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-60.))),
         modifiers: Modifiers::default(),
         touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
     cx.read(|cx| {

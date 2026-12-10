@@ -1270,61 +1270,42 @@ fn progress_ring(progress: u8) -> impl gpui::IntoElement {
             let radius = px(5.5);
             let stroke = px(1.5);
 
-            let mut track = PathBuilder::stroke(stroke);
-            track.move_to(point(center_x + radius, center_y));
-            track.arc_to(
-                point(radius, radius),
-                px(0.0),
-                false,
-                true,
-                point(center_x - radius, center_y),
-            );
-            track.arc_to(
-                point(radius, radius),
-                px(0.0),
-                false,
-                true,
-                point(center_x + radius, center_y),
-            );
-            track.close();
-            if let Ok(path) = track.build() {
-                crate::document_preview::path(window, path, background);
-            }
-
-            let fraction = f32::from(progress) / 100.0;
-            if fraction <= 0.0 {
-                return;
-            }
-            let mut arc = PathBuilder::stroke(stroke);
-            if fraction >= 0.999 {
-                arc.move_to(point(center_x + radius, center_y));
-                arc.arc_to(
-                    point(radius, radius),
-                    px(0.0),
-                    false,
-                    true,
-                    point(center_x - radius, center_y),
-                );
-                arc.arc_to(
-                    point(radius, radius),
-                    px(0.0),
-                    false,
-                    true,
-                    point(center_x + radius, center_y),
-                );
-                arc.close();
-            } else {
-                let start = point(center_x, center_y - radius);
-                let angle = -PI / 2.0 + fraction * 2.0 * PI;
-                let end = point(
-                    center_x + radius * angle.cos(),
-                    center_y + radius * angle.sin(),
-                );
-                arc.move_to(start);
-                arc.arc_to(point(radius, radius), px(0.0), fraction > 0.5, true, end);
-            }
-            if let Ok(path) = arc.build() {
-                crate::document_preview::path(window, path, foreground);
+            let ring = move |fraction: f32| {
+                let mut arc = PathBuilder::stroke(stroke);
+                if fraction >= 0.999 {
+                    arc.move_to(point(center_x + radius, center_y));
+                    arc.arc_to(
+                        point(radius, radius),
+                        px(0.0),
+                        false,
+                        true,
+                        point(center_x - radius, center_y),
+                    );
+                    arc.arc_to(
+                        point(radius, radius),
+                        px(0.0),
+                        false,
+                        true,
+                        point(center_x + radius, center_y),
+                    );
+                    arc.close();
+                } else {
+                    let start = point(center_x, center_y - radius);
+                    let angle = -PI / 2.0 + fraction * 2.0 * PI;
+                    let end = point(
+                        center_x + radius * angle.cos(),
+                        center_y + radius * angle.sin(),
+                    );
+                    arc.move_to(start);
+                    arc.arc_to(point(radius, radius), px(0.0), fraction > 0.5, true, end);
+                }
+                arc
+            };
+            crate::document_preview::path(window, background, move || ring(1.0));
+            if progress > 0 {
+                crate::document_preview::path(window, foreground, move || {
+                    ring(f32::from(progress) / 100.0)
+                });
             }
         },
     )

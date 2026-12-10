@@ -1,4 +1,4 @@
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::path::PathBuf;
 
 use gpui::{
     App, Bounds, KeyBinding, SharedString, TitlebarOptions, WindowAppearance, WindowBounds,
@@ -31,15 +31,11 @@ struct ApplicationController {
 }
 
 impl ApplicationController {
-    fn reopen(&mut self, cx: &mut App) {
-        self.open_or_activate(None, None, cx);
-    }
-
-    fn open_or_activate(
+    async fn open_or_activate(
         &mut self,
         path: Option<PathBuf>,
         initial_load: Option<InitialDocumentLoad>,
-        cx: &mut App,
+        cx: &mut gpui::AsyncApp,
     ) {
         if let Some(handle) = self.main_window {
             let update = handle.update(cx, |preview, window, cx| {
@@ -51,13 +47,13 @@ impl ApplicationController {
                 window.activate_window();
             });
             if update.is_ok() {
-                cx.activate(true);
+                cx.update(|cx| cx.activate(true));
                 return;
             }
             self.main_window = None;
         }
 
-        let options = preview_window_options(cx);
+        let options = cx.update(preview_window_options);
         let handle = cx
             .open_window(options, move |window, cx| {
                 let preview = cx.new(|cx| {
@@ -94,18 +90,15 @@ impl ApplicationController {
                 window.activate_window();
                 preview
             })
+            .await
             .expect("failed to open Org Studio window");
         self.main_window = Some(handle);
-        cx.activate(true);
+        cx.update(|cx| cx.activate(true));
     }
 }
 
 fn preview_window_options(cx: &mut App) -> WindowOptions {
-    let displays = cx.displays();
-    let requested_display = std::env::var("ORG_STUDIO_DISPLAY_INDEX")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .and_then(|index| displays.get(index).map(|display| display.id()));
+    let requested_display = window_state::requested_display(cx);
     let window_width = std::env::var("ORG_STUDIO_WINDOW_WIDTH")
         .ok()
         .and_then(|value| value.parse::<f32>().ok())
@@ -214,15 +207,16 @@ fn main() {
         .nth(1)
         .map(PathBuf::from)
         .map(|path| std::path::absolute(&path).unwrap_or(path));
-    let (open_sender, open_receiver) = async_channel::unbounded::<Vec<String>>();
+    let (open_sender, open_receiver) = async_channel::unbounded();
     let application = gpui_platform::application();
-    let controller = Rc::new(RefCell::new(ApplicationController::default()));
+    let urls_sender = open_sender.clone();
     application.on_open_urls(move |urls| {
-        let _ = open_sender.try_send(urls);
+        for path in paths_from_urls(urls) {
+            let _ = urls_sender.try_send(Some(path));
+        }
     });
-    let reopen_controller = controller.clone();
-    application.on_reopen(move |cx| {
-        reopen_controller.borrow_mut().reopen(cx);
+    application.on_reopen(move |_| {
+        let _ = open_sender.try_send(None);
     });
 
     application.run(move |cx: &mut App| {
@@ -241,13 +235,9 @@ fn main() {
         // Give command-line documents a head start while menus, displays and the native window are
         // initialized. `open_initial` consumes an already-ready small document synchronously and
         // continues awaiting a large one without blocking the window.
-        let launch_path = open_receiver
-            .try_recv()
-            .ok()
-            .into_iter()
-            .flat_map(paths_from_urls)
-            .last();
-        let initial_path = initial_path.clone().or(launch_path);
+        let initial_path = initial_path
+            .clone()
+            .or_else(|| open_receiver.try_recv().ok().flatten());
         let initial_load = initial_path
             .clone()
             .filter(|path| !org_studio::preview::is_supported_image(path))
@@ -322,19 +312,7 @@ fn main() {
                 display.bounds()
             );
         }
-        controller
-            .borrow_mut()
-            .open_or_activate(initial_path, initial_load, cx);
-
-        let closed_controller = controller.clone();
-        cx.on_window_closed(move |cx, window_id| {
-            let mut controller = closed_controller.borrow_mut();
-            if controller
-                .main_window
-                .is_some_and(|handle| handle.window_id() == window_id)
-            {
-                controller.main_window = None;
-            }
+        cx.on_window_closed(move |cx, _| {
             // Persist the final placement synchronously so the next launch
             // (or reopen after this window closed) lands on the same display.
             window_state::flush();
@@ -344,16 +322,14 @@ fn main() {
         })
         .detach();
 
-        let open_controller = controller.clone();
+        // Serialize Finder requests with opening the first native window.
         cx.spawn(async move |cx| {
-            while let Ok(urls) = open_receiver.recv().await {
-                for path in paths_from_urls(urls) {
-                    cx.update(|cx| {
-                        open_controller
-                            .borrow_mut()
-                            .open_or_activate(Some(path), None, cx);
-                    });
-                }
+            let mut controller = ApplicationController::default();
+            controller
+                .open_or_activate(initial_path, initial_load, cx)
+                .await;
+            while let Ok(path) = open_receiver.recv().await {
+                controller.open_or_activate(path, None, cx).await;
             }
         })
         .detach();

@@ -698,7 +698,7 @@ impl WorkspaceWindow {
         body.relative()
             .when(gestures_enabled, |body| {
                 let body = self.file_manager.sidebar_swipe.surface().child(body);
-                body.on_scroll_wheel(move |event, _, cx| {
+                body.on_scroll(move |event, _, cx| {
                     gesture_entity.update(cx, |this, cx| this.file_sidebar_scroll(event, cx));
                 })
             })

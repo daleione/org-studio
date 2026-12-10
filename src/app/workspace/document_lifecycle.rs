@@ -445,20 +445,21 @@ impl WorkspaceWindow {
                 );
             }
             loop {
-                let Some(changed_path) = watch.changed().await else {
-                    let _ = this.update(cx, |this, _| {
-                        if this.file_watch_request == request {
-                            this.file_watch_task = None;
-                            this.file_watch_directory = None;
-                            this.file_watch_target = None;
-                        }
-                    });
-                    return;
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let changed_path = match watch.try_changed() {
+                    Ok(path) => path,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => continue,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        let _ = this.update(cx, |this, _| {
+                            if this.file_watch_request == request {
+                                this.file_watch_task = None;
+                                this.file_watch_directory = None;
+                                this.file_watch_target = None;
+                            }
+                        });
+                        return;
+                    }
                 };
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-                watch.drain();
                 let observed = cx
                     .background_executor()
                     .spawn({

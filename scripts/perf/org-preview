@@ -162,7 +162,7 @@ run_incremental() {
     ensure_fixture "$probe_mib"
     ORG_STUDIO_READING_FIXTURE="$(fixture_path "$probe_mib")" \
         cargo test --release --features benchmarks --lib \
-        reading_ -- --nocapture
+        preview::loading::tests::reading_ -- --nocapture --test-threads=1
 }
 
 run_first_frame() {

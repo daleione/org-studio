@@ -40,7 +40,7 @@ pub(crate) fn width_from_resize(
 impl WorkspaceWindow {
     pub(super) fn file_sidebar_scroll(
         &mut self,
-        event: &gpui::ScrollWheelEvent,
+        event: &gpui::ScrollEvent,
         cx: &mut Context<Self>,
     ) {
         let outcome = self

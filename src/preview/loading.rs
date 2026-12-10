@@ -110,9 +110,7 @@ pub(crate) fn svg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             (values.len() == 4 && values[2] > 0.0 && values[3] > 0.0)
                 .then(|| (values[2], values[3]))
         });
-    // Resolve each axis independently, as GPUI's SVG renderer does. Missing
-    // lengths default to 100%; percentages refer to the corresponding viewBox axis.
-    // Absolute viewport lengths are already in logical pixels after unit conversion.
+    // Percentages use the viewBox axes. A single explicit length preserves its aspect ratio.
     let resolve = |value: Option<&str>, reference: Option<f64>| {
         let value = value.unwrap_or("100%").trim();
         if let Some(percent) = value.strip_suffix('%') {
@@ -121,10 +119,23 @@ pub(crate) fn svg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             svg_length(value)
         }
     };
-    positive_dimensions(
-        resolve(svg.attribute("width"), view_box.map(|size| size.0))?,
-        resolve(svg.attribute("height"), view_box.map(|size| size.1))?,
-    )
+    let width = svg.attribute("width");
+    let height = svg.attribute("height");
+    let (w, h) = match (width, height, view_box) {
+        (Some(_), None, Some((vw, vh))) => {
+            let w = resolve(width, Some(vw))?;
+            (w, w * vh / vw)
+        }
+        (None, Some(_), Some((vw, vh))) => {
+            let h = resolve(height, Some(vh))?;
+            (h * vw / vh, h)
+        }
+        _ => (
+            resolve(width, view_box.map(|v| v.0))?,
+            resolve(height, view_box.map(|v| v.1))?,
+        ),
+    };
+    positive_dimensions(w, h)
 }
 
 fn svg_length(value: &str) -> Option<f64> {
@@ -1254,13 +1265,13 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         for (attributes, expected) in [
-            (r#"width="100%" height="50%""#, (100, 50)),
+            (r#"width="100%" height="50%""#, (100, 25)),
             (r#"width="200""#, (200, 100)),
-            (r#"height="150""#, (100, 150)),
-            (r#"width="72pt" height="25%""#, (96, 25)),
+            (r#"height="150""#, (300, 150)),
+            (r#"width="72pt" height="50%""#, (96, 25)),
         ] {
             let source = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" {attributes}><rect width="100" height="100"/></svg>"#
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50" {attributes}><rect width="100" height="100"/></svg>"#
             );
             assert_eq!(svg_dimensions(source.as_bytes()), Some(expected));
             cx.update(|cx| {

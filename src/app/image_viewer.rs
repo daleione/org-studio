@@ -536,7 +536,8 @@ mod tests {
             cache.0.borrow_mut().active_source = Some(source.clone());
             cache.clear(cx);
             assert!(!cx.has_asset::<SvgRasterAsset>(&source));
-            assert!(cx.fetch_asset::<SvgRasterAsset>(&source).1);
+            let _ = cx.fetch_asset::<SvgRasterAsset>(&source);
+            assert!(cx.has_asset::<SvgRasterAsset>(&source));
         });
     }
 }

@@ -209,7 +209,7 @@ impl AgendaHost {
 
     pub(super) fn handle_sidebar_swipe(
         &mut self,
-        event: &gpui::ScrollWheelEvent,
+        event: &gpui::ScrollEvent,
         now: Instant,
     ) -> SidebarSwipeOutcome {
         let outcome = self.sidebar_swipe.update(event, self.sidebar_visible);
@@ -606,8 +606,8 @@ fn sidebar_section_index(section: super::state::SidebarSection) -> usize {
 mod tests {
     use super::*;
 
-    fn swipe(x: f32, y: f32, phase: gpui::TouchPhase) -> gpui::ScrollWheelEvent {
-        gpui::ScrollWheelEvent {
+    fn swipe(x: f32, y: f32, phase: gpui::TouchPhase) -> gpui::ScrollEvent {
+        gpui::ScrollEvent {
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y))),
             touch_phase: phase,
             ..Default::default()

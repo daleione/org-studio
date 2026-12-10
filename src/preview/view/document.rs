@@ -318,7 +318,7 @@ pub(crate) fn render_reading_document(
                                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
-                                    .on_scroll_wheel(|_, _, cx| {
+                                    .on_scroll(|_, _, cx| {
                                         cx.stop_propagation();
                                     }),
                             )

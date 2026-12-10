@@ -164,7 +164,7 @@ impl WorkspaceWindow {
                     .px(px(8.))
                     .overflow_y_scroll()
                     .track_scroll(&self.buffers.scroll)
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .when(total == 0, |list| {
                         list.child(
                             div()

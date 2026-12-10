@@ -6,6 +6,16 @@ use gpui::{FontFallbacks, HighlightStyle, SharedString, TextRun};
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Edit a shaped run in place, retaining its allocation and rebuilding GPUI's glyph index order.
+pub(crate) fn edit_glyphs(
+    glyphs: &mut gpui::ShapedGlyphs,
+    edit: impl FnOnce(&mut [gpui::ShapedGlyph]),
+) {
+    let mut buffer = std::mem::take(glyphs).into_vec();
+    edit(&mut buffer);
+    *glyphs = gpui::ShapedGlyphs::from_vec(buffer);
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum FontRole {
     Editor,

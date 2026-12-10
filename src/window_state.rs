@@ -32,6 +32,15 @@ const MAX_ABSOLUTE_COORDINATE: f32 = 1_000_000.0;
 const MIN_WINDOW_EXTENT: f32 = 40.0;
 const MAX_WINDOW_EXTENT: f32 = 100_000.0;
 
+/// Display selected for diagnostic and benchmark windows.
+pub fn requested_display(cx: &App) -> Option<DisplayId> {
+    let index = std::env::var("ORG_STUDIO_DISPLAY_INDEX")
+        .ok()?
+        .parse::<usize>()
+        .ok()?;
+    cx.displays().get(index).map(|display| display.id())
+}
+
 /// The last-known placement of the main window.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowFrame {

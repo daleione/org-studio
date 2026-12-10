@@ -5,9 +5,9 @@ use gpui::{
     AnyElement, App, Background, Bounds, BoxShadow, ContentMask, Corners, Edges, Element,
     ElementId, Fill, GlobalElementId, HighlightStyle, Hitbox, Hsla, ImageSource, Img,
     ImgLayoutState, ImgResourceLoader, InspectorElementId, IntoElement, LayoutId, LineLayout,
-    ObjectFit, PaintQuad, ParentElement, PathVertex, Pixels, Point, Refineable, RenderImage,
-    ShapedGlyph, ShapedLine, SharedString, Style, StyleRefinement, Styled, TextAlign, TextLayout,
-    TextRun, Window, WrappedLine, WrappedLineLayout, fill, px, rgb, size,
+    ObjectFit, PaintQuad, ParentElement, PathBuilder, PathStyle, Pixels, Point, Refineable,
+    RenderImage, ShapedGlyph, ShapedLine, SharedString, Style, StyleRefinement, Styled, TextAlign,
+    TextLayout, TextRun, Window, WrappedLine, WrappedLineLayout, fill, px, rgb, size,
 };
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
@@ -66,7 +66,7 @@ struct Command {
 enum Paint {
     Quad(PaintQuad),
     Path {
-        path: gpui::Path<Pixels>,
+        build: Box<dyn Fn() -> PathBuilder>,
         color: Background,
     },
     Shadows {
@@ -150,13 +150,19 @@ pub(crate) fn drop_shadow(
     window.paint_drop_shadows(bounds, radii, std::slice::from_ref(shadow));
 }
 
-pub(crate) fn path(window: &mut Window, path: gpui::Path<Pixels>, color: impl Into<Background>) {
+/// Keep the drawing instructions so a captured path can be rebuilt at thumbnail scale.
+pub(crate) fn path(
+    window: &mut Window,
+    color: impl Into<Background>,
+    build: impl Fn() -> PathBuilder + 'static,
+) {
+    let Ok(path) = build().build() else { return };
     let color = color.into();
     if recording() {
         push(
             window,
             Paint::Path {
-                path: path.clone(),
+                build: Box::new(build),
                 color,
             },
         );
@@ -308,9 +314,11 @@ impl PreviewScale {
 fn scale_layout(layout: &LineLayout, scale: PreviewScale) -> Arc<LineLayout> {
     let mut runs = layout.runs.clone();
     for run in &mut runs {
-        for glyph in &mut run.glyphs {
-            glyph.position *= scale.zoom;
-        }
+        crate::typography::edit_glyphs(&mut run.glyphs, |glyphs| {
+            for glyph in glyphs {
+                glyph.position *= scale.zoom;
+            }
+        });
     }
     Arc::new(LineLayout {
         font_size: scale.font_size(layout.font_size),
@@ -332,9 +340,11 @@ fn rescale_layout(original: &LineLayout, scaled: &mut Arc<LineLayout>, scale: Pr
     scaled.ascent = original.ascent * scale.zoom;
     scaled.descent = original.descent * scale.zoom;
     for (run, source) in scaled.runs.iter_mut().zip(&original.runs) {
-        for (glyph, source) in run.glyphs.iter_mut().zip(&source.glyphs) {
-            glyph.position = source.position * scale.zoom;
-        }
+        crate::typography::edit_glyphs(&mut run.glyphs, |glyphs| {
+            for (glyph, source) in glyphs.iter_mut().zip(&source.glyphs) {
+                glyph.position = source.position * scale.zoom;
+            }
+        });
     }
 }
 
@@ -407,9 +417,8 @@ impl PreviewFrame {
                 Paint::Image { image, frame, .. } => {
                     image.as_bytes(*frame).map_or(0, |data| data.len())
                 }
-                Paint::Path { path, .. } => {
-                    std::mem::size_of::<Command>()
-                        + path.vertices.len() * std::mem::size_of::<PathVertex<Pixels>>()
+                Paint::Path { build, .. } => {
+                    std::mem::size_of::<Command>() + std::mem::size_of_val(&**build)
                 }
                 Paint::Shadows { shadows, .. } => {
                     std::mem::size_of::<Command>()
@@ -455,14 +464,17 @@ impl PreviewFrame {
                             quad.border_widths = quad.border_widths.map(|p| *p * scale);
                             window.paint_quad(quad);
                         }
-                        Paint::Path { path, color } => {
-                            let mut path = path.clone();
-                            path.bounds = rect(path.bounds);
-                            for vertex in &mut path.vertices {
-                                vertex.xy_position = position(vertex.xy_position);
-                                vertex.content_mask.bounds = rect(vertex.content_mask.bounds);
+                        Paint::Path { build, color } => {
+                            let mut builder = build();
+                            builder.scale(scale);
+                            builder.translate(position(Point::default()));
+                            // GPUI applies the geometry transform before expanding the stroke.
+                            if let PathStyle::Stroke(style) = &mut builder.style {
+                                style.line_width *= scale;
                             }
-                            window.paint_path(path, *color);
+                            if let Ok(path) = builder.build() {
+                                window.paint_path(path, *color);
+                            }
                         }
                         Paint::Svg {
                             bounds,
@@ -700,12 +712,6 @@ impl Element for DocumentStage {
         }
     }
 }
-impl IntoElement for DocumentStage {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 struct RecordingScope(Option<Option<Recording>>);
 impl RecordingScope {
@@ -845,12 +851,6 @@ impl Element for RecordedText {
             .paint(id, inspector, bounds, state, prepaint, window, cx);
     }
 }
-impl IntoElement for RecordedText {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 pub(crate) struct RecordedBox {
     content: AnyElement,
@@ -956,12 +956,6 @@ impl Element for RecordedBox {
         }
     }
 }
-impl IntoElement for RecordedBox {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 /// Fixed-size status icons share the same public painter in live and preview views.
 pub(crate) fn svg(key: &'static str, data: &'static [u8]) -> gpui::Div {
@@ -1010,12 +1004,6 @@ pub(crate) fn img(source: impl Into<ImageSource>) -> RecordedImage {
 impl Styled for RecordedImage {
     fn style(&mut self) -> &mut StyleRefinement {
         self.native.style()
-    }
-}
-impl IntoElement for RecordedImage {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
     }
 }
 impl Element for RecordedImage {
