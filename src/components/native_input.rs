@@ -509,6 +509,8 @@ impl Render for NativeInput {
                         cx.stop_propagation();
                         return;
                     }
+                    // A new pointer gesture ends the guard for the IME's commit keystroke.
+                    this.composition_just_committed = false;
                     window.focus(&this.focus, cx);
                     let offset = this.layout.as_ref().zip(this.bounds).map_or(
                         this.text.len(),

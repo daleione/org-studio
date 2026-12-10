@@ -202,6 +202,7 @@ fn paths_from_urls(urls: Vec<String>) -> Vec<PathBuf> {
 }
 
 fn main() {
+    org_studio::settings::initialize_application_profile();
     let perf_trace = perf_tracing::PerfTrace::install();
     let initial_path = std::env::args_os()
         .nth(1)

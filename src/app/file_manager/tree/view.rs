@@ -76,8 +76,18 @@ impl WorkspaceWindow {
         let input_cursor = tree.model.cursor();
         let navigation_input = input.clone();
         let horizontal_scroll = tree.horizontal_scroll.clone();
+        let command_entity = entity.clone();
         let mut sidebar = div()
             .id("file-tree-sidebar")
+            .on_action(move |_: &super::QuickLook, window, cx| {
+                command_entity.update(cx, |this, cx| {
+                    this.dispatch_file_tree_command(
+                        crate::command::FileTreeCommand::QuickLook,
+                        window,
+                        cx,
+                    )
+                });
+            })
             .w(px(width))
             .h_full()
             .flex()

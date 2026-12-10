@@ -50,6 +50,7 @@ pub(super) struct NameEdit {
 
 pub(super) struct TreeHost {
     pub(super) model: FileTree,
+    can_preview_files: bool,
     pub(super) list: ListState,
     pub(super) input: Option<Entity<NativeInput>>,
     subscription: Option<Subscription>,
@@ -74,6 +75,7 @@ impl Default for TreeHost {
     fn default() -> Self {
         Self {
             model: FileTree::default(),
+            can_preview_files: false,
             list: ListState::new(0, ListAlignment::Top, px(56.)),
             input: None,
             subscription: None,
@@ -96,13 +98,25 @@ impl Default for TreeHost {
     }
 }
 
+gpui::actions!(file_tree, [QuickLook]);
+
 impl TreeHost {
-    fn directory_root_target(&self, targets: Option<&[Arc<Path>]>) -> Option<&Path> {
-        let entry = match targets {
+    fn single_target(&self, targets: Option<&[Arc<Path>]>) -> Option<&Arc<FileEntry>> {
+        match targets {
             Some([path]) => self.model.entry(EntryId::for_path(path)),
             Some(_) => None,
             None => self.model.single_selected(),
-        }?;
+        }
+    }
+
+    fn quick_look_target(&self, targets: Option<&[Arc<Path>]>) -> Option<&Path> {
+        self.single_target(targets)
+            .filter(|e| self.can_preview_files && !e.is_directory())
+            .map(|e| e.path.as_ref())
+    }
+
+    fn directory_root_target(&self, targets: Option<&[Arc<Path>]>) -> Option<&Path> {
+        let entry = self.single_target(targets)?;
         (entry.is_directory() && self.model.root() != Some(entry.path.as_ref()))
             .then_some(entry.path.as_ref())
     }
@@ -117,6 +131,27 @@ impl TreeHost {
 }
 
 impl WorkspaceWindow {
+    pub(crate) fn file_tree_outline_active(&self) -> bool {
+        let tree = &self.file_manager.tree;
+        self.content_route == ContentRoute::Document
+            && self.file_manager.sidebar_visible
+            && self.file_manager.sidebar_focused
+            && tree.edit.is_none()
+            && tree.menu.is_none()
+    }
+
+    pub(crate) fn file_tree_palette_commands(&self) -> impl Iterator<Item = FileTreeCommand> {
+        let tree = &self.file_manager.tree;
+        let active = self.file_tree_outline_active();
+        [
+            (active && tree.quick_look_target(None).is_some())
+                .then_some(FileTreeCommand::QuickLook),
+            (active && tree.model.current().is_some()).then_some(FileTreeCommand::ToggleSelection),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     pub(crate) fn restore_file_tree(&mut self, memories: Vec<TreeMemory>) {
         self.file_manager.tree.model = FileTree::restore(memories);
         self.file_manager.tree.persist = true;
@@ -206,6 +241,7 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn prepare_file_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_manager.tree.can_preview_files = window.can_preview_files();
         if !self.file_manager.sidebar_visible || self.content_route != ContentRoute::Document {
             self.file_manager.tree.pending_open = None;
             return;
@@ -401,6 +437,14 @@ impl WorkspaceWindow {
                 }
             }
             Command::Open => self.open_file_tree_selection(true, cx),
+            Command::QuickLook => {
+                let tree = &self.file_manager.tree;
+                if let Some(path) =
+                    tree.quick_look_target(tree.menu.as_ref().map(|m| m.targets.as_ref()))
+                {
+                    window.preview_file(path, &QuickLook);
+                }
+            }
             Command::ToggleSelection => {
                 if let Some(id) = self.file_manager.tree.model.cursor() {
                     self.file_manager

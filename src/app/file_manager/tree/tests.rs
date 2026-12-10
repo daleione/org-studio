@@ -860,8 +860,9 @@ fn file_rows_keep_tree_focus_until_double_click_or_return(cx: &mut gpui::TestApp
         if selector == ROW_TARGETS[0] {
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
-            cx.simulate_input("Text");
+            cx.simulate_keystrokes("space");
             cx.run_until_parked();
+            assert!(cx.previewed_file().is_none());
             workspace.read_with(cx, |workspace, cx| {
                 assert!(!workspace.file_manager.sidebar_focused);
                 assert!(workspace.document_session().unwrap().read(cx).is_dirty());
@@ -1205,5 +1206,94 @@ fn folder_rename_retargets_parked_documents_without_accepting_external_changes(
                 .unwrap()
                 .content_hash
         );
+    });
+}
+
+#[gpui::test]
+fn palette_toggles_the_tree_selection_and_previews_only_a_selected_file(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, workspace, view) = fixture(cx);
+    let path = dir.path().join("notes.org");
+    let id = EntryId::for_path(&path);
+    select(&workspace, &path, view);
+    for selected in [false, true] {
+        view.simulate_keystrokes("alt-x");
+        view.simulate_input("toggle-selection");
+        view.simulate_keystrokes("enter");
+        view.update(|window, cx| {
+            let workspace = workspace.read(cx);
+            let tree = &workspace.file_manager.tree;
+            assert_eq!(tree.model.selected(id), selected);
+            assert!(!workspace.command_line_is_open());
+            assert!(
+                tree.input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .focus
+                    .is_focused(window)
+            );
+        });
+        if !selected {
+            view.simulate_keystrokes("cmd-shift-p");
+            view.simulate_input("quick-look");
+            view.simulate_keystrokes("enter");
+            assert!(workspace.read_with(view, |w, _| w.command_line_is_open()));
+            assert!(view.previewed_file().is_none());
+            view.simulate_keystrokes("escape");
+        }
+    }
+    view.simulate_keystrokes("cmd-shift-p");
+    view.simulate_input("快速查看");
+    view.simulate_keystrokes("enter");
+    assert_eq!(view.previewed_file().unwrap().0, path);
+}
+
+#[gpui::test]
+fn quick_look_uses_one_selected_file_and_preserves_the_document(cx: &mut gpui::TestAppContext) {
+    let (dir, workspace, view) = fixture(cx);
+    let preview = |view: &mut VisualTestContext| view.simulate_keystrokes("space");
+    let folder = dir.path().join("chapter");
+    select(&workspace, &folder, view);
+    preview(view);
+    assert!(view.previewed_file().is_none());
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    let original = workspace.read_with(view, |w, _| w.document_session().unwrap().clone());
+    let path = folder.join("entry.org");
+    select(&workspace, &path, view);
+    workspace.update(view, |workspace, _| {
+        workspace
+            .file_manager
+            .tree
+            .model
+            .select(EntryId::for_path(&folder), TreeSelection::Toggle);
+    });
+    preview(view);
+    assert!(view.previewed_file().is_none());
+    select(&workspace, &path, view);
+    view.simulate_keystrokes("f2");
+    view.simulate_input("new");
+    view.simulate_keystrokes("space");
+    workspace.read_with(view, |w, cx| {
+        assert_eq!(
+            w.file_manager
+                .tree
+                .edit
+                .as_ref()
+                .unwrap()
+                .input
+                .read(cx)
+                .text,
+            "new .org"
+        );
+    });
+    assert!(view.previewed_file().is_none());
+    view.simulate_keystrokes("escape");
+    preview(view);
+    assert_eq!(view.previewed_file().unwrap().0, path);
+    workspace.read_with(view, |w, _| {
+        assert_eq!(w.document_session(), Some(&original))
     });
 }

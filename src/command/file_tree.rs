@@ -3,6 +3,7 @@
 pub(crate) struct FileTreeCommandSpec {
     pub(crate) command: FileTreeCommand,
     pub(crate) name: &'static str,
+    pub(crate) input: &'static str,
     pub(crate) label: &'static str,
     pub(crate) keys: &'static [&'static str],
 }
@@ -51,8 +52,13 @@ macro_rules! commands {
         }
 
         pub(crate) const FILE_TREE_COMMANDS: &[FileTreeCommandSpec] = &[$(
-            FileTreeCommandSpec { command: FileTreeCommand::$variant,
-                name: concat!("org-studio.files.", $name), label: concat!("files.", $label), keys: &[$($key),*] },
+            FileTreeCommandSpec {
+                command: FileTreeCommand::$variant,
+                name: concat!("org-studio.files.", $name),
+                input: $name,
+                label: concat!("files.", $label),
+                keys: &[$($key),*],
+            },
         )*];
     };
 }
@@ -70,7 +76,8 @@ commands! {
     (PageDown, "page-down", "page_down", ["pagedown"]),
     (PageUp, "page-up", "page_up", ["pageup"]),
     (Open, "open", "open", ["RET"]),
-    (ToggleSelection, "toggle-selection", "toggle_selection", ["SPC"]),
+    (QuickLook, "quick-look", "quick_look", ["SPC"]),
+    (ToggleSelection, "toggle-selection", "toggle_selection", []),
     (ContextMenu, "context-menu", "context_menu", ["S-f10"]),
     (MoreMenu, "more-menu", "more", []),
     (NewMenu, "new-menu", "new", []),

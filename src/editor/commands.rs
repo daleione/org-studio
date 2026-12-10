@@ -576,7 +576,7 @@ impl SemanticEditor {
         self.animate_fold_layout(target, line, window, cx);
     }
 
-    fn toggle_block_at(
+    pub(super) fn toggle_block_at(
         &mut self,
         path: &std::path::Path,
         snapshot: &DocumentSnapshot,
@@ -1222,26 +1222,11 @@ impl SemanticEditor {
             cx.notify();
             return;
         };
-        let Some(target) = snapshot
+        let Some((target, _)) = snapshot
             .line_index_at(self.selection.head())
             .ok()
             .and_then(|line| snapshot.line_content_range(line).ok())
-            .and_then(|line_range| {
-                if format == DocumentFormat::Markdown {
-                    return snapshot
-                        .markdown_index()
-                        .task_marker(line_range)
-                        .map(|(range, _)| range);
-                }
-
-                let text = snapshot.copy_range(line_range);
-                crate::org_syntax::command::checkbox_token(&text).map(|(token, _)| {
-                    ByteRange::new(
-                        line_range.start.0 + token.start as u64,
-                        line_range.start.0 + token.end as u64,
-                    )
-                })
-            })
+            .and_then(|line| snapshot.checkbox_marker(format, line))
         else {
             self.command_feedback = Some("当前行不适用此命令".into());
             cx.notify();

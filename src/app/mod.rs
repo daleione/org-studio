@@ -40,6 +40,8 @@ pub(crate) mod file_overview;
 pub use file_overview::FileOverview;
 #[cfg(feature = "visual-check")]
 pub use file_overview::benchmark::run_visual_check;
+#[cfg(feature = "gpu-bench")]
+pub use file_overview::frame_bench::bench_overview_grid;
 mod babel_ui;
 mod file_manager;
 #[cfg(feature = "visual-check")]

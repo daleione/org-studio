@@ -323,6 +323,10 @@ impl CommandRegistry {
             .map(|command| command.descriptor.as_ref())
     }
 
+    pub(crate) fn descriptor_named(&self, name: &str) -> Option<&CommandDescriptor> {
+        self.descriptor(self.key(name)?)
+    }
+
     fn registered(&self, key: CommandKey) -> Option<&RegisteredCommand> {
         self.commands.get(key.index())
     }

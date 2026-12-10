@@ -85,11 +85,19 @@ pub fn run_visual_check(output: PathBuf) {
         cx.activate(true);
         cx.spawn(async move |cx| {
             let window = window.await.expect("open diagnostic window");
-            if let Err(error) = scenario(window, &fixture, &output, cx).await {
-                eprintln!("file-tree native check failed: {error}");
-                std::process::exit(1);
+            match scenario(window, &fixture, &output, cx).await {
+                Ok(QuickLookCheck::Verified) => {
+                    eprintln!("file-tree native check passed: {}", output.display());
+                }
+                Ok(QuickLookCheck::Skipped(reason)) => {
+                    eprintln!("file-tree native check incomplete: Quick Look skipped ({reason}); other checks passed");
+                    std::process::exit(77);
+                }
+                Err(error) => {
+                    eprintln!("file-tree native check failed: {error}");
+                    std::process::exit(1);
+                }
             }
-            eprintln!("file-tree native check passed: {}", output.display());
             cx.update(|cx| cx.quit());
         })
         .detach();
@@ -138,12 +146,108 @@ fn select(workspace: &mut WorkspaceWindow, path: &Path, cx: &mut Context<Workspa
     workspace.reveal_file_tree_cursor(cx);
 }
 
+enum QuickLookCheck {
+    Verified,
+    Skipped(&'static str),
+}
+
+#[cfg(target_os = "macos")]
+async fn verify_quick_look(
+    window: WindowHandle<WorkspaceWindow>,
+    cx: &mut AsyncApp,
+) -> Result<QuickLookCheck, String> {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::{MainThreadMarker, NSClassFromString, NSObjectProtocol, NSString};
+
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    let original = window
+        .update(cx, |workspace, _, _| workspace.document_session().cloned())
+        .map_err(|e| e.to_string())?;
+    cx.update_window(window.into(), |_, window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+    })
+    .map_err(|e| e.to_string())?;
+    advance(window, cx, 2).await?;
+    if !app.isActive() {
+        return Ok(QuickLookCheck::Skipped(
+            "the diagnostic application is inactive",
+        ));
+    }
+    window
+        .update(cx, |workspace, window, cx| {
+            let tree = &workspace.file_manager.tree;
+            if !workspace.file_tree_outline_active()
+                || !tree
+                    .input
+                    .as_ref()
+                    .is_some_and(|input| input.read(cx).focus.is_focused(window))
+                || tree.quick_look_target(None).is_none()
+            {
+                return Err(
+                    "file tree must have keyboard focus and a previewable selection before Space",
+                );
+            }
+            Ok(())
+        })
+        .map_err(|e| e.to_string())??;
+    let space = NSString::from_str(" ");
+    let press_space = || -> Result<(), String> {
+        let target = app.keyWindow().ok_or("no key window for Space")?;
+        for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                kind, Default::default(), NSEventModifierFlags::empty(), 0., target.windowNumber(),
+                None, &space, &space, false, 49,
+            ).ok_or("could not create Space event")?;
+            app.sendEvent(&event);
+        }
+        Ok(())
+    };
+    press_space()?;
+    for _ in 0..120 {
+        advance(window, cx, 1).await?;
+        if !app.isActive() {
+            return Ok(QuickLookCheck::Skipped(
+                "lost foreground focus while opening Quick Look",
+            ));
+        }
+        if let Some(class) = NSClassFromString(&NSString::from_str("QLPreviewPanel"))
+            && let Some(panel) = app
+                .windows()
+                .iter()
+                .find(|w| w.isKindOfClass(class) && w.isVisible() && w.isKeyWindow())
+        {
+            press_space()?;
+            for _ in 0..120 {
+                advance(window, cx, 1).await?;
+                if !panel.isVisible() {
+                    break;
+                }
+            }
+            if panel.isVisible() {
+                return Err("Space did not dismiss the native Quick Look panel".into());
+            }
+            window
+                .update(cx, |workspace, _, _| {
+                    assert_eq!(workspace.document_session(), original.as_ref())
+                })
+                .map_err(|e| e.to_string())?;
+            eprintln!("Quick Look native panel opened and dismissed");
+            return Ok(QuickLookCheck::Verified);
+        }
+    }
+    Err(format!(
+        "Quick Look did not present a focused panel (active={}, key window={:?})",
+        app.isActive(),
+        app.keyWindow().map(|w| w.title().to_string())
+    ))
+}
+
 async fn scenario(
     window: WindowHandle<WorkspaceWindow>,
     root: &Path,
     output: &Path,
     cx: &mut AsyncApp,
-) -> Result<(), String> {
+) -> Result<QuickLookCheck, String> {
     advance(window, cx, 40).await?;
     window
         .update(cx, |workspace, window, cx| {
@@ -199,6 +303,32 @@ async fn scenario(
     capture(window, output, "light.png", cx)?;
     window
         .update(cx, |workspace, window, cx| {
+            let path = root.join("data.csv");
+            select(workspace, &path, cx);
+            let pointer = workspace
+                .file_manager
+                .tree
+                .row_bounds
+                .borrow()
+                .get(&EntryId::for_path(&path))
+                .unwrap()
+                .center();
+            window.activate_window();
+            workspace.open_file_tree_menu(MenuKind::Context, Some(pointer), window, cx);
+        })
+        .map_err(|e| e.to_string())?;
+    advance(window, cx, 4).await?;
+    capture(window, output, "quick-look-menu.png", cx)?;
+    #[cfg(target_os = "macos")]
+    let quick_look = verify_quick_look(window, cx).await?;
+    #[cfg(not(target_os = "macos"))]
+    let quick_look = QuickLookCheck::Skipped("requires macOS");
+    if let QuickLookCheck::Skipped(reason) = quick_look {
+        eprintln!("Quick Look check skipped: {reason}");
+    }
+
+    window
+        .update(cx, |workspace, window, cx| {
             crate::theme::set_theme_mode(ThemeMode::Dark);
             workspace.theme_mode = ThemeMode::Dark;
             workspace.focus_sidebar(cx);
@@ -231,7 +361,8 @@ async fn scenario(
         .map_err(|error| error.to_string())?;
     capture_file_icons(window, root, output, cx).await?;
     check_scrolled_folder(window, root, output, cx).await?;
-    crate::app::file_overview::benchmark::check_sidebar_round_trip(window, output, cx).await
+    crate::app::file_overview::benchmark::check_sidebar_round_trip(window, output, cx).await?;
+    Ok(quick_look)
 }
 
 async fn check_scrolled_folder(

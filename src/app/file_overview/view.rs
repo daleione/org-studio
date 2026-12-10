@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, ElementInputHandler, IntoElement, MouseButton, Role, SharedString, Window, canvas,
     div, prelude::*, px, rgb,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) fn toolbar_button(entity: Entity<WorkspaceWindow>) -> gpui::Stateful<gpui::Div> {
     let theme = current_theme();
@@ -1022,28 +1023,32 @@ fn render_frame(frame: &DocumentFrame) -> gpui::Div {
     )
 }
 
+fn summary_lines(snapshot: &dyn TextSnapshot) -> Vec<String> {
+    let mut end = snapshot.len_bytes().min(4096);
+    while !snapshot.is_char_boundary(ByteOffset(end)) {
+        end -= 1;
+    }
+    let mut text = snapshot.copy_range(crate::document::ByteRange::new(0, end));
+    if end < snapshot.len_bytes() {
+        // The last cluster may continue beyond the sampling budget.
+        if let Some((start, _)) = text.grapheme_indices(true).next_back() {
+            text.truncate(start);
+            text.push('…');
+        }
+    }
+    text.lines()
+        .take(24)
+        .map(|line| match line.grapheme_indices(true).nth(100) {
+            Some((end, _)) => format!("{}…", &line[..end]),
+            None => line.to_owned(),
+        })
+        .collect()
+}
+
 fn summary_preview(snapshot: &dyn TextSnapshot) -> gpui::Div {
     let theme = current_theme();
-    let mut text = String::new();
-    let mut offset = 0u64;
-    while text.len() < 4096 && offset < snapshot.len_bytes() {
-        let Some(chunk) = snapshot.chunk_at(ByteOffset(offset)) else {
-            break;
-        };
-        let local = (offset - chunk.start.0) as usize;
-        for ch in chunk.text[local..].chars() {
-            if text.len() + ch.len_utf8() > 4096 {
-                break;
-            }
-            text.push(ch);
-        }
-        let next = chunk.start.0 + chunk.text.len() as u64;
-        if next <= offset {
-            break;
-        }
-        offset = next;
-    }
-    let empty = text.is_empty();
+    let lines = summary_lines(snapshot);
+    let empty = lines.is_empty();
     div()
         .p(px(14.))
         .overflow_hidden()
@@ -1057,7 +1062,7 @@ fn summary_preview(snapshot: &dyn TextSnapshot) -> gpui::Div {
                     .child_text("空白文档 / Empty document"),
             )
         })
-        .children(text.lines().take(24).map(|line| {
+        .children(lines.into_iter().map(|line| {
             let heading = line.starts_with('*') || line.starts_with("# ");
             let color = if heading {
                 theme.heading[0]
@@ -1070,7 +1075,7 @@ fn summary_preview(snapshot: &dyn TextSnapshot) -> gpui::Div {
                 .h(px(16.))
                 .truncate()
                 .text_color(rgb(color))
-                .child_text(line.chars().take(100).collect::<String>())
+                .child_text(line)
         }))
 }
 
@@ -1103,4 +1108,23 @@ fn distinguishing_path(item: &Item, items: &[Item], draft: &str) -> String {
 fn smoothstep(start: f32, end: f32, progress: f32) -> f32 {
     let p = ((progress - start) / (end - start)).clamp(0., 1.);
     p * p * (3. - 2. * p)
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    #[test]
+    fn preview_limits_preserve_whole_graphemes_and_ignore_unread_bytes() {
+        let joined = "👩‍🔬";
+        let source = format!("{}{joined}Z", "a".repeat(99));
+        let snapshot = crate::document::DocumentSnapshot::from_utf8(source.into_bytes()).unwrap();
+        assert!(summary_lines(&snapshot)[0].ends_with(&format!("{joined}…")));
+        let prefix = format!("{}\n", "x".repeat(4089));
+        let snapshot = crate::document::DocumentSnapshot::from_utf8(
+            format!("{prefix}{joined}XYZ").into_bytes(),
+        )
+        .unwrap();
+        assert_eq!(summary_lines(&snapshot)[1], "…");
+    }
 }

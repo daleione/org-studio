@@ -622,3 +622,36 @@ fn inline_delimiters_preserve_geometry_and_reuse_layouts_in_both_display_modes(
         }
     }
 }
+
+#[gpui::test]
+fn ime_unmark_then_mouse_down_commits_once_before_moving_to_another_line(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::EntityInputHandler;
+    cx.update(crate::editor::init);
+    let session =
+        cx.new(|_| DocumentSession::from_utf8("notes.org".into(), b"\nOther".to_vec()).unwrap());
+    let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session.clone(), cx));
+    view.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.replace_and_mark_text_in_range(None, "bei", Some(3..3), window, cx);
+            editor.unmark_text(window, cx);
+        })
+    });
+    view.run_until_parked();
+    let next = editor.read_with(view, |e, _| {
+        let row = &e.hit_rows[1];
+        gpui::point(row.text_origin_x, row.origin_y + row.line_height * 0.5)
+    });
+    view.simulate_click(next, Modifiers::default());
+    view.simulate_input("北");
+    let text = |view: &gpui::VisualTestContext| {
+        session.read_with(view, |s, _| {
+            let snapshot = s.snapshot();
+            snapshot.copy_range(crate::document::ByteRange::new(0, snapshot.len_bytes()))
+        })
+    };
+    assert_eq!(text(view), "bei\n北Other");
+    view.simulate_keystrokes("cmd-z cmd-z");
+    assert_eq!(text(view), "\nOther");
+}

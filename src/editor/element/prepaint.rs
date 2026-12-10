@@ -193,7 +193,7 @@ pub(super) fn build_frame(
             &snapshot,
             &editor.folds,
             cx.reduce_motion(),
-            std::time::Instant::now(),
+            cx.background_executor().now(),
         );
         if matched.is_some_and(|m| m.progress < 1.) {
             let id = host.entity_id();
@@ -319,6 +319,16 @@ pub(super) fn build_frame(
         }
     }
     PrepaintState {
+        accessible: window.is_a11y_active().then(|| {
+            accessibility::AccessibleFrame::new(
+                snapshot,
+                crate::document::DocumentFormat::detect(&editor_path),
+                bounds,
+                text_bounds,
+                window.scale_factor(),
+                host.read(cx).is_read_only(cx),
+            )
+        }),
         json_summaries,
         peek_hits,
         bracket_quads,

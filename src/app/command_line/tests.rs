@@ -1330,3 +1330,33 @@ fn command_line_narrow_shell_scroll_and_noop_are_safe(cx: &mut gpui::TestAppCont
         assert!(!doc.read(cx).is_dirty());
     });
 }
+
+#[gpui::test]
+fn unmarked_command_query_inserts_once_at_the_clicked_caret(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::editor::init);
+    let (workspace, view) = cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
+    workspace.update(view, |w, cx| {
+        install(w, "* Example\n", cx);
+    });
+    view.simulate_keystrokes("alt-x");
+    let input = workspace.read_with(view, |w, _| {
+        w.command_line.session.as_ref().unwrap().input.clone()
+    });
+    view.update(|window, cx| {
+        input.update(cx, |i, cx| {
+            i.replace_and_mark_text_in_range(None, "bei", Some(3..3), window, cx);
+            i.replace_text_in_range(None, "北", window, cx);
+            i.unmark_text(window, cx);
+        })
+    });
+    view.run_until_parked();
+    let bounds = input.read_with(view, |i, _| i.painted_bounds().unwrap());
+    view.simulate_click(
+        gpui::point(bounds.left(), bounds.center().y),
+        Modifiers::default(),
+    );
+    view.simulate_input("上");
+    workspace.read_with(view, |w, _| {
+        assert_eq!(w.command_line.session.as_ref().unwrap().query, "上北")
+    });
+}

@@ -83,7 +83,7 @@ impl WorkspaceWindow {
         workspace
     }
 
-    fn with_settings(preview_settings: crate::settings::WorkspaceSettings) -> Self {
+    pub(super) fn with_settings(preview_settings: crate::settings::WorkspaceSettings) -> Self {
         Self::with_settings_state(preview_settings)
     }
 

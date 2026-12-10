@@ -299,17 +299,31 @@ impl SemanticEditor {
         self.sync_selection_utf16(&self.snapshot(cx));
         match press.hit.kind {
             Kind::Checkbox => {
-                if let Some(edits) = self.snapshot(cx).checkbox_edits(
-                    DocumentFormat::from_path(self.session.read(cx).syntax_path()),
-                    press.hit.range,
-                ) {
-                    self.apply_inline_edits(press.revision, edits, Some(press.hit.range), cx);
-                }
+                self.toggle_inline_checkbox(press.hit.range, press.revision, true, cx);
             }
             Kind::Tags => self.schedule_inline(press.hit, true, cx),
             _ => {}
         }
     }
+    pub(super) fn toggle_inline_checkbox(
+        &mut self,
+        range: ByteRange,
+        revision: Revision,
+        pointer: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = self.snapshot(cx);
+        if revision == snapshot.revision()
+            && !self.is_read_only(cx)
+            && let Some(edits) = snapshot.checkbox_edits(
+                DocumentFormat::from_path(self.session.read(cx).syntax_path()),
+                range,
+            )
+        {
+            self.apply_inline_edits(revision, edits, pointer.then_some(range), cx);
+        }
+    }
+
     pub(super) fn inline_key(
         &mut self,
         event: &gpui::KeyDownEvent,

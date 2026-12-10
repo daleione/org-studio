@@ -7,6 +7,8 @@ mod fold_frame;
 mod fold_peek;
 mod folding;
 mod formulas;
+#[cfg(feature = "gpu-bench")]
+pub mod frame_bench;
 mod highlight;
 mod image_loader;
 mod inline_actions;

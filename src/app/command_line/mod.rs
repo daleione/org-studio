@@ -192,6 +192,10 @@ impl WorkspaceWindow {
                 &available,
             ));
         }
+        all.extend(
+            self.file_tree_palette_commands()
+                .filter_map(|command| Entry::file_tree(&self.commands, command, self.language)),
+        );
         let candidates = catalog::candidates(&all, "", &self.command_line.history);
         let input = cx.new(|cx| {
             NativeInput::new(
@@ -270,7 +274,11 @@ impl WorkspaceWindow {
             input.enabled = false;
             cx.notify();
         });
-        self.focus_active_surface(cx);
+        if self.file_tree_outline_active() {
+            self.focus_sidebar(cx);
+        } else {
+            self.focus_active_surface(cx);
+        }
         cx.notify();
     }
 

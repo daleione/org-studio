@@ -418,6 +418,7 @@
   "files.auto_reveal": "Follow Current File",
   "files.focus_toolbar": "Focus file toolbar",
   "files.return_to_editor": "Return to editor",
+  "files.quick_look": "Quick Look",
   "files.reveal_in_finder": "Reveal in Finder",
   "files.open_folder": "Open folder…",
   "files.no_folder": "Open a folder to browse files",

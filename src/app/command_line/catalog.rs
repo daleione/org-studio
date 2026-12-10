@@ -29,6 +29,43 @@ pub(super) enum TableArgument {
 }
 
 impl Entry {
+    pub(super) fn file_tree(
+        commands: &CommandRegistry,
+        command: crate::command::FileTreeCommand,
+        language: Language,
+    ) -> Option<Self> {
+        let spec = crate::command::file_tree_command(command);
+        Some(Self::localized(
+            commands.descriptor_named(spec.name)?,
+            spec.input,
+            spec.label,
+            language,
+            None,
+        ))
+    }
+
+    fn localized(
+        command: &CommandDescriptor,
+        input: &str,
+        label: &'static str,
+        language: Language,
+        argument: Option<TableArgument>,
+    ) -> Self {
+        let other = match language {
+            Language::English => Language::Chinese,
+            Language::Chinese => Language::English,
+        };
+        let description = language.text(label);
+        Self::new(
+            command,
+            input,
+            description,
+            argument,
+            [description, other.text(label)],
+            [],
+        )
+    }
+
     fn new<'a>(
         command: &'a CommandDescriptor,
         input: &str,
@@ -275,7 +312,7 @@ pub(super) fn entries(commands: &CommandRegistry, context: CatalogContext) -> Ve
         ),
     ];
     let standard = specs.into_iter().filter_map(|(id, input, zh, en, scope)| {
-        let descriptor = commands.descriptor(commands.key(id)?)?;
+        let descriptor = commands.descriptor_named(id)?;
         if (read_only && (scope.is_some() || matches!(input, "save" | "reload" | "undo" | "redo")))
             || (scope == Some(TableScope::Selection) && (!editing || !selection))
             || (scope == Some(TableScope::Current) && !editing)
@@ -332,40 +369,23 @@ pub(super) fn entries(commands: &CommandRegistry, context: CatalogContext) -> Ve
         .iter()
         .filter(|spec| editing && (!read_only || !spec.edits_source()))
         .filter_map(|spec| {
-            let descriptor = commands.descriptor(commands.key(spec.name)?)?;
-            let input = spec.aliases[0];
-            let description = language.text(spec.label).to_owned();
-            Some(Entry::new(
-                descriptor,
-                input,
-                description,
+            Some(Entry::localized(
+                commands.descriptor_named(spec.name)?,
+                spec.aliases[0],
+                spec.label,
+                language,
                 None,
-                [
-                    language.text(spec.label),
-                    if chinese {
-                        Language::English
-                    } else {
-                        Language::Chinese
-                    }
-                    .text(spec.label),
-                ],
-                [],
             ))
         });
     let mut entries: Vec<_> = standard.chain(display).collect();
-    if let Some(descriptor) = commands
-        .key(TABLE_STYLE_COMMAND)
-        .and_then(|key| commands.descriptor(key))
-    {
+    if let Some(descriptor) = commands.descriptor_named(TABLE_STYLE_COMMAND) {
         entries.extend(EditorTableStyle::ALL.map(|style| {
-            let label = style.label_key();
-            Entry::new(
+            Entry::localized(
                 descriptor,
                 &format!("table-style {}", style.as_str()),
-                language.text(label),
+                style.label_key(),
+                language,
                 Some(TableArgument::Style(style)),
-                [Language::Chinese.text(label), Language::English.text(label)],
-                [],
             )
         }));
     }
@@ -385,7 +405,7 @@ pub(super) fn table_entries(
         .iter()
         .filter(|spec| available.contains(&spec.edit))
         .filter_map(|spec| {
-            let descriptor = commands.descriptor(commands.key(spec.name)?)?;
+            let descriptor = commands.descriptor_named(spec.name)?;
             Some(Entry::new(
                 descriptor,
                 spec.alias,

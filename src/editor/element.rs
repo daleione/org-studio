@@ -20,6 +20,7 @@
 //! - `scroll`: scroll anchoring helpers shared by prepaint and the commit.
 //! - `state`: the frame's data types.
 
+mod accessibility;
 mod blocks;
 pub(super) mod brackets;
 mod buttons;
@@ -135,6 +136,7 @@ impl SemanticEditor {
 }
 
 pub struct PrepaintState {
+    accessible: Option<accessibility::AccessibleFrame>,
     #[cfg(feature = "benchmarks")]
     started_at: Instant,
     rows: Vec<PaintRow>,
@@ -163,7 +165,21 @@ impl Element for EditorElement {
     type PrepaintState = PrepaintState;
 
     fn id(&self) -> Option<ElementId> {
-        None
+        Some(("editor-content", self.editor.entity_id()).into())
+    }
+
+    fn a11y_role(&self) -> Option<gpui::Role> {
+        Some(gpui::Role::Group)
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        frame: &mut PrepaintState,
+        builder: &mut gpui::A11ySubtreeBuilder,
+    ) {
+        if let Some(accessible) = &mut frame.accessible {
+            accessible.build(&frame.rows, builder);
+        }
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -205,6 +221,9 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(accessible) = &mut state.accessible {
+            accessible.listen(&self.editor, window);
+        }
         paint::paint_frame(&self.editor, bounds, state, window, cx)
     }
 }

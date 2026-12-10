@@ -25,7 +25,7 @@ impl SemanticEditor {
         let at = self.hit_test(position);
         let (range, kind) = match DocumentFormat::from_path(path) {
             DocumentFormat::Markdown => {
-                let (range, _) = snapshot.markdown_index().task_marker(line_range)?;
+                let (range, _) = snapshot.checkbox_marker(DocumentFormat::Markdown, line_range)?;
                 (range, Kind::Checkbox)
             }
             DocumentFormat::Org => {

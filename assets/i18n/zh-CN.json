@@ -418,6 +418,7 @@
   "files.auto_reveal": "跟随当前文件",
   "files.focus_toolbar": "聚焦文件工具栏",
   "files.return_to_editor": "返回编辑器",
+  "files.quick_look": "快速查看",
   "files.reveal_in_finder": "在 Finder 中显示",
   "files.open_folder": "打开文件夹…",
   "files.no_folder": "打开文件夹以浏览文件",

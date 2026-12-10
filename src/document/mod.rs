@@ -185,6 +185,41 @@ impl DocumentSnapshot {
             .get_or_init(|| markdown::MarkdownIndex::parse(&self.rope.to_string()))
     }
 
+    pub(crate) fn checkbox_marker(
+        &self,
+        format: DocumentFormat,
+        line: ByteRange,
+    ) -> Option<(ByteRange, crate::org_syntax::list::CheckboxState)> {
+        use crate::org_syntax::list::{CheckboxState, parse_list_line};
+        match format {
+            DocumentFormat::Markdown => {
+                self.markdown_index()
+                    .task_marker(line)
+                    .map(|(range, checked)| {
+                        (
+                            range,
+                            if checked {
+                                CheckboxState::Checked
+                            } else {
+                                CheckboxState::Empty
+                            },
+                        )
+                    })
+            }
+            DocumentFormat::Org => {
+                let text = self.copy_range(line);
+                let marker = parse_list_line(&text)?.checkbox?;
+                Some((
+                    ByteRange::new(
+                        line.start.0 + marker.range.start as u64,
+                        line.start.0 + marker.range.end as u64,
+                    ),
+                    marker.state,
+                ))
+            }
+        }
+    }
+
     pub(crate) fn checkbox_edits(
         &self,
         format: DocumentFormat,

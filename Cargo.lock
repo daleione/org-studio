@@ -2165,6 +2165,7 @@ dependencies = [
  "async-task",
  "backtrace",
  "bitflags 2.13.2",
+ "criterion",
  "derive_more",
  "embed-resource",
  "etagere",
@@ -4485,6 +4486,7 @@ dependencies = [
 name = "org-studio"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
  "async-channel",
  "block2 0.6.2",
  "cosmic-text",

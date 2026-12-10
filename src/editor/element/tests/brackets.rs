@@ -274,3 +274,34 @@ fn a_fold_clip_hides_the_underline_below_the_visible_glyph(cx: &mut TestAppConte
     assert_eq!(partial.top(), full.top());
     assert_eq!(partial.bottom(), hit.visible_bottom);
 }
+
+#[gpui::test]
+fn bracket_guide_advances_with_the_window_clock(cx: &mut TestAppContext) {
+    cx.update(crate::editor::init);
+    let session = cx
+        .new(|_| DocumentSession::from_utf8("sample.json".into(), b"[\n  1\n]".to_vec()).unwrap());
+    let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+    view.update(|w, cx| editor.read(cx).focus_handle.clone().focus(w, cx));
+    let paints = |frame: PrepaintState| frame.bracket_quads;
+    let start = paints(frame_at(&editor, view, 0));
+    let signature = |quads: &[gpui::PaintQuad]| {
+        quads
+            .iter()
+            .map(|q| (q.bounds, q.background))
+            .collect::<Vec<_>>()
+    };
+    view.executor()
+        .advance_clock(std::time::Duration::from_millis(230));
+    let middle = paints(capture_frame(&editor, view));
+    assert_ne!(signature(&start), signature(&middle));
+    view.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    let end = paints(capture_frame(&editor, view));
+    assert_ne!(signature(&middle), signature(&end));
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    assert_eq!(
+        signature(&end),
+        signature(&paints(capture_frame(&editor, view)))
+    );
+}

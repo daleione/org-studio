@@ -5,6 +5,8 @@ mod background;
 pub mod benchmark;
 mod close;
 mod frame;
+#[cfg(feature = "gpu-bench")]
+pub(super) mod frame_bench;
 mod gesture;
 mod layout;
 mod motion;

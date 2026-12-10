@@ -9,7 +9,13 @@ license = "GPL-3.0-or-later"
 
 [features]
 benchmarks = []
-visual-check = ["benchmarks", "gpui/test-support", "gpui_platform/test-support", "gpui/profiler"]
+gpu-bench = ["gpui_platform/bench-support"]
+visual-check = ["benchmarks", "gpui/test-support", "gpui_platform/test-support", "gpui/profiler", "objc2-app-kit/NSApplication", "objc2-app-kit/NSEvent", "objc2-app-kit/NSGraphicsContext", "objc2-app-kit/NSWindow", "objc2-foundation/NSObjCRuntime"]
+
+[[bench]]
+name = "editor_frames"
+harness = false
+required-features = ["gpu-bench"]
 
 [[bin]]
 name = "file-overview-check"
@@ -23,6 +29,7 @@ required-features = ["visual-check"]
 
 [dependencies]
 # Native UI and platform backend
+accesskit = "0.24"
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit"] }
 

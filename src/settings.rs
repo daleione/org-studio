@@ -627,11 +627,11 @@ pub async fn flush_file_tree_state() {
 }
 
 fn settings_path() -> Option<PathBuf> {
-    if let Some(profile) = isolated_profile_dir() {
-        return Some(profile.join("settings.conf"));
-    }
     #[cfg(target_os = "macos")]
     {
+        if let Some(profile) = isolated_profile_dir() {
+            return Some(profile.join("settings.conf"));
+        }
         std::env::var_os("HOME")
             .map(PathBuf::from)
             .map(|home| home.join(".config/org-studio/settings.conf"))
@@ -644,7 +644,7 @@ fn settings_path() -> Option<PathBuf> {
 
 pub(crate) fn application_support_dir() -> Option<PathBuf> {
     if let Some(profile) = isolated_profile_dir() {
-        return Some(profile);
+        return Some(profile.to_owned());
     }
     #[cfg(target_os = "macos")]
     {
@@ -669,34 +669,55 @@ pub(crate) fn application_support_dir() -> Option<PathBuf> {
     }
 }
 
-/// Route both preferences and application state through one profile. Test
-/// binaries and visual checks always have a private default; native benchmark
-/// scripts supply ORG_STUDIO_PROFILE_DIR inside their own result directories.
-fn isolated_profile_dir() -> Option<PathBuf> {
-    #[cfg(not(test))]
-    if let Some(profile) =
-        std::env::var_os("ORG_STUDIO_PROFILE_DIR").filter(|path| !path.is_empty())
-    {
-        return Some(PathBuf::from(profile));
+#[derive(Debug)]
+enum Profile {
+    User,
+    Directory(PathBuf),
+    Temporary(tempfile::TempDir),
+}
+
+static PROFILE: OnceLock<Profile> = OnceLock::new();
+
+impl Profile {
+    fn resolve(default: fn() -> Self) -> Self {
+        if !cfg!(test)
+            && let Some(path) = std::env::var_os("ORG_STUDIO_PROFILE_DIR").filter(|p| !p.is_empty())
+        {
+            return Self::Directory(path.into());
+        }
+        default()
     }
-    #[cfg(any(test, feature = "visual-check"))]
-    {
-        static PROFILE: OnceLock<tempfile::TempDir> = OnceLock::new();
-        Some(
-            PROFILE
-                .get_or_init(|| {
-                    tempfile::Builder::new()
-                        .prefix("org-studio-test-profile-")
-                        .tempdir()
-                        .expect("create isolated application profile")
-                })
-                .path()
-                .to_path_buf(),
+
+    fn temporary() -> Self {
+        Self::Temporary(
+            tempfile::Builder::new()
+                .prefix("org-studio-test-profile-")
+                .tempdir()
+                .expect("create isolated application profile"),
         )
     }
-    #[cfg(not(any(test, feature = "visual-check")))]
-    {
-        None
+}
+
+/// Only a normal interactive build defaults to the user's preferences and history.
+/// Visual-check builds use a private profile unless the caller supplies one.
+/// Call before creating workers or opening a workspace.
+pub fn initialize_application_profile() {
+    PROFILE
+        .set(Profile::resolve(|| {
+            if cfg!(any(test, feature = "visual-check")) {
+                Profile::temporary()
+            } else {
+                Profile::User
+            }
+        }))
+        .expect("application profile already initialized");
+}
+
+fn isolated_profile_dir() -> Option<&'static Path> {
+    match PROFILE.get_or_init(|| Profile::resolve(Profile::temporary)) {
+        Profile::User => None,
+        Profile::Directory(path) => Some(path),
+        Profile::Temporary(directory) => Some(directory.path()),
     }
 }
 

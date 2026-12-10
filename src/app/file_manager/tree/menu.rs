@@ -430,6 +430,7 @@ impl WorkspaceWindow {
             (MenuKind::New, _) => &[(A(C::NewFile), false), (A(C::NewFolder), false)],
             (MenuKind::Context, _) => &[
                 (A(C::Open), false),
+                (A(C::QuickLook), false),
                 (A(C::NewFile), true),
                 (A(C::NewFolder), false),
                 (A(C::Rename), true),
@@ -487,6 +488,11 @@ impl WorkspaceWindow {
                     C::Rename => targets.len() == 1 && !root_selected,
                     C::Move | C::Trash => !targets.is_empty() && !root_selected,
                     C::Open => targets.len() == 1,
+                    C::QuickLook => self
+                        .file_manager
+                        .tree
+                        .quick_look_target(Some(targets))
+                        .is_some(),
                     C::Copy | C::RevealInFinder => !targets.is_empty(),
                     C::Reveal => self
                         .document_path(cx)
