@@ -137,11 +137,19 @@ impl SemanticEditor {
     fn show_fold_peek(&mut self, hit: PeekHit, cx: &mut Context<Self>) {
         let snapshot = self.snapshot(cx);
         self.fold_peek.reader = self.peek_source(hit, &snapshot, cx).and_then(|range| {
+            let path = self.session.read(cx).syntax_path();
+            let table_settings = reader::PeekTableSettings {
+                style: self.table_style,
+                display: self.display_options(path, &snapshot),
+                reveals: self.source_reveals().collect(),
+                resized: self.table_resize.layouts.clone(),
+            };
             FoldReader::new(
                 snapshot,
                 range,
-                self.session.read(cx).syntax_path().to_owned(),
+                path.to_owned(),
                 self.syntax_service.clone(),
+                table_settings,
             )
             .map(Rc::new)
         });
@@ -179,12 +187,17 @@ impl SemanticEditor {
         let reader = self.fold_peek.reader.as_ref()?;
         let viewport = self.viewport?;
         let theme = current_theme();
-        let font_size = px(self.font_size_px().clamp(12., 18.));
+        let font_size = px((self.font_size_px() - 1.5).clamp(12., 16.5));
         let line_height = font_size * 1.5;
         let margin = px(6.);
         let gap = px(4.);
         let inset = gpui::size(px(30.), px(22.));
-        let max_width = (viewport.size.width - margin * 2.).min(px(760.));
+        let max_width = reader.preferred_card_width(
+            font_size,
+            inset.width,
+            viewport.size.width - margin * 2.,
+            window,
+        );
         let max_height =
             (viewport.size.height * 0.5).min(line_height * VISIBLE_LINES + inset.height);
         let below_space = viewport.bottom() - hit.bounds.bottom() - gap - margin;
@@ -229,7 +242,7 @@ impl SemanticEditor {
             .rounded(px(8.))
             .border_1()
             .border_color(rgb(theme.floating_border))
-            .bg(rgb(theme.floating_background))
+            .bg(rgb(theme.editor_background))
             .shadow_md()
             .overflow_hidden()
             .child(reader.view(size, font_size));

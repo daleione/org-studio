@@ -16,8 +16,14 @@ fn full_reader_preserves_long_unicode_lines_and_relative_json_indentation() {
         source.find('{').unwrap() as u64,
         source.rfind('}').unwrap() as u64 + 1,
     );
-    let reader =
-        FoldReader::new(snapshot, range, "example.json".into(), Default::default()).unwrap();
+    let reader = FoldReader::new(
+        snapshot,
+        range,
+        "example.json".into(),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
     assert_eq!(text(&reader), format!("{{\n  \"label\": \"{label}\"\n}}"));
 }
 
@@ -26,8 +32,14 @@ fn json_value_dedents_in_display_columns_and_keeps_source_offsets() {
     let source = "  \"key\": {\n\t  \"name\": 1\n  }";
     let snapshot = DocumentSnapshot::from_utf8(source.as_bytes().to_vec()).unwrap();
     let range = ByteRange::new(source.find('{').unwrap() as u64, snapshot.len_bytes());
-    let reader =
-        FoldReader::new(snapshot, range, "sample.json".into(), Default::default()).unwrap();
+    let reader = FoldReader::new(
+        snapshot,
+        range,
+        "sample.json".into(),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
     assert_eq!(text(&reader), "{\n    \"name\": 1\n}");
     let (start, projection) = reader.row_projection(1);
     let quote = source.find("\"name\"").unwrap() - start.0 as usize;
@@ -374,11 +386,14 @@ fn markdown_reader_resolves_external_definitions_and_multiline_emphasis() {
         range,
         "notes.md".into(),
         Default::default(),
+        Default::default(),
     )
     .unwrap();
     let parsed = |index| {
         let (start, display) = reader.row_projection(index);
-        snapshot.markdown_index().inline_for_row(start, &display)
+        snapshot
+            .markdown_index()
+            .inline_for_row(start, &display, &[])
     };
     let first = parsed(0);
     assert_eq!(first.text, "Read guide and first");

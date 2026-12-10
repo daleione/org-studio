@@ -31,6 +31,24 @@ pub(crate) struct SeparatorAlignment {
     pub(crate) right: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum ColumnAlignment {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+impl SeparatorAlignment {
+    pub(crate) fn alignment(self) -> ColumnAlignment {
+        match (self.left, self.right) {
+            (true, true) => ColumnAlignment::Center,
+            (false, true) => ColumnAlignment::Right,
+            _ => ColumnAlignment::Left,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ParsedTableCell {
     pub(crate) raw_range: Range<usize>,

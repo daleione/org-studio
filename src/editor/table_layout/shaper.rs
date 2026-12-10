@@ -1,5 +1,5 @@
-//! Shape table rows for both the minimap's height index and its raster tiles.
-use crate::editor::org_commands::TableRowKind;
+//! Shape read-only editor table rows for the minimap and folded previews.
+use crate::editor::org_commands::{TableColumns, TableRowKind};
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -9,62 +9,64 @@ use gpui::{TextRun, WindowTextSystem, px};
 
 use crate::document::{ByteRange, DocumentFormat, DocumentSnapshot, LineIndex};
 use crate::editor::{
-    layout_map::{EditorLayoutMap, VisibleSourceLine},
+    layout_map::VisibleSourceLine,
     presentation, syntax,
-    table_layout::{RuledTableRow, TableGeometryCache, TableLayoutOptions, TableVisualLayout},
+    table_layout::{
+        RuledTableRow, TableColumnMetrics, TableGeometryCache, TableLayoutOptions,
+        TableVisualLayout,
+    },
     table_resize::ResizedTableLayouts,
 };
 use crate::{org_semantic::display::OrgDisplayOptions, settings::EditorTableStyle, theme::Theme};
 
-pub(super) struct MinimapTableShaper<'a> {
-    pub(super) path: &'a Path,
-    pub(super) snapshot: &'a DocumentSnapshot,
-    pub(super) text_system: &'a WindowTextSystem,
-    pub(super) theme: &'a Theme,
-    pub(super) style: EditorTableStyle,
-    pub(super) font_size: f32,
-    pub(super) display_options: OrgDisplayOptions,
-    pub(super) reveals: &'a [ByteRange],
-    pub(super) resized: &'a ResizedTableLayouts,
+pub(in crate::editor) struct ReadOnlyTableShaper<'a> {
+    pub(in crate::editor) cache: &'a Mutex<TableGeometryCache>,
+    pub(in crate::editor) path: &'a Path,
+    pub(in crate::editor) snapshot: &'a DocumentSnapshot,
+    pub(in crate::editor) text_system: &'a WindowTextSystem,
+    pub(in crate::editor) theme: &'a Theme,
+    pub(in crate::editor) style: EditorTableStyle,
+    pub(in crate::editor) font_size: f32,
+    pub(in crate::editor) display_options: OrgDisplayOptions,
+    pub(in crate::editor) reveals: &'a [ByteRange],
+    pub(in crate::editor) resized: &'a ResizedTableLayouts,
 }
 
-impl MinimapTableShaper<'_> {
-    pub(super) fn shape(
+impl ReadOnlyTableShaper<'_> {
+    pub(in crate::editor) fn measure(
         &self,
-        tables: &Mutex<TableGeometryCache>,
-        layout: &EditorLayoutMap,
+        line: LineIndex,
+        style: &syntax::EditorLineStyle,
+    ) -> Option<(Arc<TableColumns>, Arc<TableColumnMetrics>)> {
+        let mut cache = self.cache.lock().expect("table geometry cache poisoned");
+        let columns = cache.display_columns(
+            self.snapshot,
+            line,
+            DocumentFormat::from_path(self.path),
+            self.style,
+            self.reveals.iter().copied(),
+        )?;
+        let metrics = cache.measure(
+            self.snapshot,
+            &columns,
+            crate::typography::table_font(),
+            px(self.font_size * style.metrics.font_scale),
+            self.text_system,
+            self.display_options,
+        );
+        Some((columns, metrics))
+    }
+
+    pub(in crate::editor) fn shape(
+        &self,
+        wrap_width: impl FnOnce(&TableColumnMetrics) -> Option<gpui::Pixels>,
         line: LineIndex,
         source: &VisibleSourceLine,
         style: &syntax::EditorLineStyle,
         metrics: &mut syntax::BlockMetrics,
     ) -> Option<Arc<TableVisualLayout>> {
-        let font = crate::typography::table_font();
-        let font_size = px(self.font_size * metrics.font_scale);
-        let (columns, measured) = {
-            let mut cache = tables.lock().expect("minimap table cache poisoned");
-            let columns = cache.display_columns(
-                self.snapshot,
-                line,
-                DocumentFormat::from_path(self.path),
-                self.style,
-            )?;
-            if columns.format == DocumentFormat::Markdown
-                && self.reveals.iter().any(|r| {
-                    r.start <= columns.source_range.start && columns.source_range.end <= r.end
-                })
-            {
-                return None;
-            }
-            let measured = cache.measure(
-                self.snapshot,
-                &columns,
-                font.clone(),
-                font_size,
-                self.text_system,
-                self.display_options,
-            );
-            (columns, measured)
-        };
+        let (columns, measured) = self.measure(line, style)?;
+        let wrap_width = wrap_width(&measured);
         let ruled = RuledTableRow::for_line(self.style, &columns, source.source_range, line);
         let reveal = presentation::local_reveals(
             &source.display,
@@ -99,7 +101,7 @@ impl MinimapTableShaper<'_> {
             &spans,
             TextRun {
                 len: text.len(),
-                font,
+                font: measured.font.clone(),
                 color: gpui::rgb(self.theme.foreground).into(),
                 ..Default::default()
             },
@@ -119,12 +121,7 @@ impl MinimapTableShaper<'_> {
                 line_height: metrics.line_height,
                 delimiters,
                 ruled,
-                wrap_width: layout.soft_wrap().then(|| {
-                    px(super::blocks::editor_block_wrap_width(
-                        layout.wrap_width(),
-                        style.block.as_ref(),
-                    ))
-                }),
+                wrap_width,
                 resized: self.resized.contains(&columns),
                 display_options: self.display_options,
                 reveal: &reveal,

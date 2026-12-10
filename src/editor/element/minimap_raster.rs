@@ -281,7 +281,8 @@ pub(super) fn schedule_minimap_raster(
         let mut table_rows = BTreeMap::new();
         {
             let text_system = gpui::WindowTextSystem::new(text_system);
-            let shaper = super::minimap_table::MinimapTableShaper {
+            let shaper = crate::editor::table_layout::ReadOnlyTableShaper {
+                cache: &request.table_cache,
                 path: &request.path,
                 snapshot: &request.snapshot,
                 text_system: &text_system,
@@ -315,8 +316,16 @@ pub(super) fn schedule_minimap_raster(
                 };
                 let mut metrics = style.metrics.scaled(baseline / crate::editor::LINE_HEIGHT);
                 let Some(table) = shaper.shape(
-                    &request.table_cache,
-                    &request.layout,
+                    |_| {
+                        request.layout.soft_wrap().then(|| {
+                            crate::editor::table_layout::editor_table_width(gpui::px(
+                                super::editor_block_wrap_width(
+                                    request.layout.wrap_width(),
+                                    style.block.as_ref(),
+                                ),
+                            ))
+                        })
+                    },
                     LineIndex(line),
                     &source,
                     style,

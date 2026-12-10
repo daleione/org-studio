@@ -111,10 +111,11 @@ impl super::MarkdownIndex {
         &self,
         start: crate::document::ByteOffset,
         display: &crate::document::TextProjection,
+        reveals: &[crate::document::ByteRange],
     ) -> InlineText {
         use super::MarkdownFace;
         let mut spans = Vec::new();
-        let projection = self.project(start, display, &[], |range, face| {
+        let projection = self.project(start, display, reveals, |range, face| {
             let (kind, target) = match face {
                 MarkdownFace::Bold => (InlineKind::Bold, None),
                 MarkdownFace::Italic => (InlineKind::Italic, None),

@@ -1,3 +1,4 @@
+pub(crate) use crate::document::table::ColumnAlignment as Alignment;
 use std::{
     collections::HashMap,
     ops::Range,
@@ -102,7 +103,7 @@ impl TableRenderProjection {
         let preferred = self
             .columns
             .iter()
-            .map(|column| column.width_chars as f32 * character_width + cell_padding)
+            .map(|c| c.width_chars as f32 * character_width + cell_padding)
             .collect::<Vec<_>>();
         let minimum = self
             .columns
@@ -237,12 +238,29 @@ impl TableRowProjection {
         zoom: f32,
         style: super::PreviewStyle,
     ) -> Vec<f32> {
-        let cell_padding = style.spacing.table_cell_x * 2.0 * zoom;
         layout
             .column_widths
             .iter()
-            .map(|width| (width - cell_padding).max(1.0))
+            .enumerate()
+            .map(|(index, _)| self.content_width(layout, index, zoom, style))
             .collect()
+    }
+
+    fn has_right_rule(&self, index: usize, style: super::PreviewStyle) -> bool {
+        style.variants.table == super::style::TableVariant::Grid && index + 1 < self.columns().len()
+    }
+
+    fn content_width(
+        &self,
+        layout: &ReadingTableLayout,
+        index: usize,
+        zoom: f32,
+        style: super::PreviewStyle,
+    ) -> f32 {
+        (layout.column_widths[index]
+            - style.spacing.table_cell_x * 2. * zoom
+            - f32::from(self.has_right_rule(index, style)))
+        .max(1.)
     }
 
     pub(crate) fn display_cell_runs(&self, source: &str) -> &[super::display_map::DisplayRuns] {
@@ -431,14 +449,6 @@ fn wrap_display_text(text: &str, max_columns: usize) -> Vec<String> {
     lines
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum Alignment {
-    #[default]
-    Left,
-    Center,
-    Right,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TableCell {
     text_range: Range<usize>,
@@ -598,10 +608,13 @@ pub(crate) fn build_table_styles(
         while end < nodes.len() && matches!(nodes[end].kind, BlockKind::TableRow) {
             end += 1;
         }
-        let parsed = (start..end)
-            .map(|index| (index as BlockId, nodes[index].content))
-            .collect::<Vec<_>>();
-        build_table_group(text, DocumentFormat::Org, &parsed, &mut result);
+        let rows = nodes[start..end].iter().map(|node| node.content);
+        result.extend((start as BlockId..).zip(project_table_rows(
+            text,
+            DocumentFormat::Org,
+            start as BlockId,
+            rows,
+        )));
         start = end;
     }
     result
@@ -622,26 +635,28 @@ pub(crate) fn build_markdown_table_styles(
         while end < blocks.len() && matches!(blocks[end].kind, MarkdownKind::TableRow) {
             end += 1;
         }
-        let group = (start..end)
-            .map(|index| (index as BlockId, blocks[index].source))
-            .collect::<Vec<_>>();
-        build_table_group(text, DocumentFormat::Markdown, &group, &mut result);
+        let rows = blocks[start..end].iter().map(|block| block.source);
+        result.extend((start as BlockId..).zip(project_table_rows(
+            text,
+            DocumentFormat::Markdown,
+            start as BlockId,
+            rows,
+        )));
         start = end;
     }
     result
 }
 
-fn build_table_group(
+fn project_table_rows(
     text: &dyn TextSnapshot,
     format: DocumentFormat,
-    rows: &[(BlockId, ByteRange)],
-    result: &mut HashMap<BlockId, TableRowProjection>,
-) {
+    group_id: BlockId,
+    rows: impl Iterator<Item = ByteRange>,
+) -> impl Iterator<Item = TableRowProjection> {
     let mut widths = Vec::new();
     let parsed = rows
-        .iter()
-        .map(|(id, range)| {
-            let source = text.copy_range(*range);
+        .map(|range| {
+            let source = text.copy_range(range);
             let separator = is_separator(&source);
             let cells = parse_cells(&source, format);
             if !separator {
@@ -654,7 +669,6 @@ fn build_table_group(
                 }
             }
             (
-                *id,
                 separator,
                 cells,
                 separator.then(|| parse_separator_alignments(&source, format)),
@@ -664,33 +678,32 @@ fn build_table_group(
     let columns = widths.len().max(
         parsed
             .iter()
-            .map(|(_, _, cells, _)| cells.len())
+            .map(|(_, cells, _)| cells.len())
             .max()
             .unwrap_or(0),
     );
     widths.resize(columns, 1);
-    let alignments = Arc::new(
-        parsed
-            .iter()
-            .find_map(|(_, _, _, alignments)| alignments.clone())
-            .unwrap_or_else(|| vec![Alignment::Left; columns]),
-    );
+    let mut alignments = parsed
+        .iter()
+        .find_map(|(_, _, alignments)| alignments.clone())
+        .unwrap_or_default();
+    alignments.resize(columns, Alignment::Left);
     let table = Arc::new(TableRenderProjection {
         columns: widths
             .into_iter()
-            .zip(alignments.iter().copied())
+            .zip(alignments)
             .map(|(width_chars, alignment)| TableColumnSpec {
                 width_chars,
                 alignment,
             })
             .collect::<Arc<[_]>>(),
     });
-    let separator_index = parsed.iter().position(|(_, separator, _, _)| *separator);
-    let group_id = rows.first().map_or(0, |(id, _)| *id);
-    for (position, (index, separator, cells, _)) in parsed.into_iter().enumerate() {
-        result.insert(
-            index,
-            TableRowProjection {
+    let separator_index = parsed.iter().position(|(separator, _, _)| *separator);
+    parsed
+        .into_iter()
+        .enumerate()
+        .map(
+            move |(position, (separator, cells, _))| TableRowProjection {
                 displays: Arc::default(),
                 table: table.clone(),
                 group_id,
@@ -700,8 +713,7 @@ fn build_table_group(
                 header: separator_index.is_some_and(|separator| position < separator),
                 first: position == 0,
             },
-        );
-    }
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -801,10 +813,10 @@ pub(crate) fn render_table_row(
             super::view::inline_text::ReadingText::inline(styled, &cell_runs, style, zoom)
                 .into_any_element()
         };
+        let right_rule = projection.has_right_rule(index, style);
+        let content_width = projection.content_width(layout, index, zoom, style);
         let content = div()
-            .w_full()
-            .min_w_0()
-            .flex_1()
+            .w(px(content_width))
             .whitespace_normal()
             .when(column.alignment == Alignment::Center, |element| {
                 element.text_center()
@@ -823,10 +835,9 @@ pub(crate) fn render_table_row(
                 .flex()
                 .flex_col()
                 .items_start()
-                .when(
-                    !horizontal_rules && index + 1 < projection.columns().len(),
-                    |element| element.border_r_1().border_color(rgb(palette.border)),
-                )
+                .when(right_rule, |element| {
+                    element.border_r_1().border_color(rgb(palette.border))
+                })
                 .child(content)
                 .into_any(),
         );
@@ -894,7 +905,7 @@ fn parse_cells(source: &str, format: DocumentFormat) -> Vec<TableCell> {
         .into_iter()
         .map(|cell| TableCell {
             text_range: cell.text_range,
-            align_right: cell.align_right,
+            align_right: format == DocumentFormat::Org && cell.align_right,
         })
         .collect()
 }
@@ -903,16 +914,7 @@ fn parse_separator_alignments(source: &str, format: DocumentFormat) -> Vec<Align
     source_table::parse_line(source, format)
         .cells
         .into_iter()
-        .map(|cell| {
-            match (
-                cell.separator_alignment.left,
-                cell.separator_alignment.right,
-            ) {
-                (true, true) => Alignment::Center,
-                (false, true) => Alignment::Right,
-                _ => Alignment::Left,
-            }
-        })
+        .map(|cell| cell.separator_alignment.alignment())
         .collect()
 }
 

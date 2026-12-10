@@ -1425,6 +1425,7 @@ impl SemanticEditor {
         }
         self.cancel_table_resize(cx);
         self.dismiss_table_actions(cx);
+        self.dismiss_fold_peek(cx);
         self.finish_fold_animation();
         let viewport_height = self
             .viewport

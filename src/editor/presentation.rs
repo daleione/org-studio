@@ -306,6 +306,7 @@ impl super::SemanticEditor {
     }
 
     fn invalidate_display_layout(&mut self) {
+        self.fold_peek = Default::default();
         let anchor = self.display_map.line_at_y(self.scroll_y);
         let fraction = ((self.scroll_y - self.display_map.line_start_y(anchor))
             / self.display_map.line_height_px(anchor).max(1.0))
@@ -354,7 +355,13 @@ impl super::SemanticEditor {
             && self
                 .table_geometry_cache
                 .borrow_mut()
-                .display_columns(snapshot, line, DocumentFormat::Org, self.table_style)
+                .display_columns(
+                    snapshot,
+                    line,
+                    DocumentFormat::Org,
+                    self.table_style,
+                    std::iter::empty(),
+                )
                 .is_some()
         {
             crate::org_semantic::display::project_table(

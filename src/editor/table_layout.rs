@@ -13,7 +13,9 @@ use crate::document::{Bias, DocumentFormat};
 use crate::org_semantic::display::{InlineDisplayContext, OrgDisplayOptions, project_inline};
 
 mod metrics;
+mod shaper;
 pub(super) use metrics::{TableColumnMetrics, TableGeometryCache};
+pub(super) use shaper::ReadOnlyTableShaper;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum TableRuleInk {
@@ -127,6 +129,11 @@ impl RuledTableRow {
             last: range.end == columns.source_range.end,
         })
     }
+}
+
+/// Reserve room after the final pipe in the editor and its minimap.
+pub(super) fn editor_table_width(available: Pixels) -> Pixels {
+    (available - px(2.)).max(px(1.))
 }
 
 #[derive(Default)]
@@ -442,8 +449,6 @@ impl TableVisualLayout {
             display_options,
             reveal,
         } = options;
-        // Leave room to paint the caret after the final column boundary.
-        let wrap_width = wrap_width.map(|width| (width - gpui::px(2.)).max(gpui::px(1.)));
         let mut delimiters = delimiters
             .unwrap_or_else(|| crate::document::table::delimiter_offsets(text, columns.format));
         // GFM permits either outer pipe to be omitted. Zero-byte edge fragments
@@ -729,15 +734,26 @@ impl TableVisualLayout {
                 if !column_layout {
                     width = width_of_content;
                 }
-                let alignment_offset = if trim_padding
-                    && !separator
-                    && raw.len() - raw.trim_start().len() > raw.len() - raw.trim_end().len()
-                    && layout.wrap_boundaries().is_empty()
-                {
-                    (text_width - width_of_content).max(Pixels::ZERO)
-                } else {
-                    Pixels::ZERO
-                };
+                let alignment_offset =
+                    if trim_padding && !separator && layout.wrap_boundaries().is_empty() {
+                        use crate::document::table::ColumnAlignment;
+                        let free = (text_width - width_of_content).max(Pixels::ZERO);
+                        if markdown && ruled.is_some() {
+                            match columns.alignments.get(column).copied().unwrap_or_default() {
+                                ColumnAlignment::Left => Pixels::ZERO,
+                                ColumnAlignment::Center => free / 2.,
+                                ColumnAlignment::Right => free,
+                            }
+                        } else if raw.len() - raw.trim_start().len()
+                            > raw.len() - raw.trim_end().len()
+                        {
+                            free
+                        } else {
+                            Pixels::ZERO
+                        }
+                    } else {
+                        Pixels::ZERO
+                    };
                 fragments.push(TableVisualFragment {
                     preview_runs,
                     display_range: range,

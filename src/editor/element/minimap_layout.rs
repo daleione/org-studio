@@ -10,11 +10,11 @@ use crate::document::{ByteOffset, LineIndex, TextSnapshot};
 use crate::editor::{SemanticEditor, layout_map::EditorLayoutMap, syntax};
 
 use super::blocks::editor_block_wrap_width;
-use super::minimap_table::MinimapTableShaper;
 use super::text::folded_display_text;
 use crate::editor::inline_image::{
     INLINE_IMAGE_VERTICAL_PADDING, image_sizing, resolved_image_size,
 };
+use crate::editor::table_layout::ReadOnlyTableShaper;
 
 pub(super) struct MinimapLayoutPreparationRequest {
     pub(super) key: crate::editor::minimap::PreparedLayoutKey,
@@ -131,7 +131,8 @@ pub(super) fn schedule_minimap_layout_preparation(
             .iter()
             .copied()
             .collect::<std::collections::HashMap<_, _>>();
-        let tables = MinimapTableShaper {
+        let tables = ReadOnlyTableShaper {
+            cache: &request.table_cache,
             path: &request.key.path,
             snapshot: &request.snapshot,
             text_system: &text_system,
@@ -234,8 +235,11 @@ pub(super) fn schedule_minimap_layout_preparation(
                 } else if line_style.id == syntax::EditorStyleId::Table
                     && !folded
                     && let Some(table) = tables.shape(
-                        &request.table_cache,
-                        &layout,
+                        |_| {
+                            layout.soft_wrap().then(|| {
+                                crate::editor::table_layout::editor_table_width(px(row_wrap_width))
+                            })
+                        },
                         line,
                         &source_line,
                         line_style,

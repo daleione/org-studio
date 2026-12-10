@@ -262,7 +262,15 @@ pub(super) fn paint_frame(
                         } else if let Some(layout) = &row.hit.formula_layout {
                             layout.paint(window, cx);
                         } else if let Some(table) = &row.hit.table_layout {
-                            super::table::paint_table_row(table, &row.hit, theme, window, cx);
+                            super::paint_table_row(
+                                table,
+                                point(row.hit.text_origin_x, row.hit.origin_y),
+                                row.hit.visible_top..row.hit.visible_bottom,
+                                row.hit.line_height,
+                                theme,
+                                window,
+                                cx,
+                            );
                         } else {
                             let _ = crate::document_preview::paint_wrapped(
                                 &row.hit.layout,

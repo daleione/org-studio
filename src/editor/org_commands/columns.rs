@@ -26,6 +26,7 @@ pub(in crate::editor) struct TableColumns {
     pub(in crate::editor) minimum_widths: Vec<usize>,
     pub(in crate::editor) source_widths: Option<Vec<usize>>,
     pub(in crate::editor) aligned: bool,
+    pub(in crate::editor) alignments: Vec<source_table::ColumnAlignment>,
     first_line: LineIndex,
     row_kinds: Box<[TableRowKind]>,
     pub(in crate::editor) structure: TableStructure,
@@ -166,7 +167,18 @@ pub(in crate::editor) fn table_columns(
             }
         })
         .collect();
+    let alignments = rows
+        .get(1)
+        .filter(|row| format == DocumentFormat::Markdown && row.separator)
+        .map(|row| {
+            row.separator_alignments
+                .iter()
+                .map(|a| a.alignment())
+                .collect()
+        })
+        .unwrap_or_default();
     Some(TableColumns {
+        alignments,
         format,
         widths,
         minimum_widths,

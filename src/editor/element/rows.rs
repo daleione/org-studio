@@ -112,14 +112,8 @@ impl RowShaping<'_> {
                     line,
                     self.document_format,
                     self.editor.table_style,
+                    self.editor.source_reveals(),
                 )
-                .filter(|c| {
-                    c.format != DocumentFormat::Markdown
-                        || !self
-                            .editor
-                            .source_reveals()
-                            .any(|r| r.start <= c.source_range.start && c.source_range.end <= r.end)
-                })
         } else {
             None
         };
@@ -291,7 +285,8 @@ impl RowShaping<'_> {
                             .collect()
                     }),
                     ruled,
-                    wrap_width: effective_wrap_width,
+                    wrap_width: effective_wrap_width
+                        .map(crate::editor::table_layout::editor_table_width),
                     preferred_widths_em: self
                         .editor
                         .preferred_table_widths(columns.source_range.start.0),

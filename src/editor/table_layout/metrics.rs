@@ -9,7 +9,8 @@ use super::{cell_projection, project_runs, slice_text_runs, syntax};
 use crate::editor::org_commands::{TableColumns, TableStructure};
 use crate::{
     document::{
-        DocumentFormat, DocumentSnapshot, LineIndex, Revision, RevisionDelta, TextSnapshot, table,
+        ByteRange, DocumentFormat, DocumentSnapshot, LineIndex, Revision, RevisionDelta,
+        TextSnapshot, table,
     },
     org_semantic::display::OrgDisplayOptions,
 };
@@ -59,8 +60,15 @@ impl TableGeometryCache {
         line: LineIndex,
         format: DocumentFormat,
         style: crate::settings::EditorTableStyle,
+        mut reveals: impl Iterator<Item = ByteRange>,
     ) -> Option<Arc<TableColumns>> {
         let columns = self.columns(snapshot, line, format)?;
+        if format == DocumentFormat::Markdown
+            && reveals
+                .any(|r| r.start <= columns.source_range.start && columns.source_range.end <= r.end)
+        {
+            return None;
+        }
         (style == crate::settings::EditorTableStyle::Source
             || columns.structure == TableStructure::Grid)
             .then_some(columns)

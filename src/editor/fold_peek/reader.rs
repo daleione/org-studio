@@ -2,9 +2,20 @@
 //! Its scroll positions belong to this one hover target.
 use super::*;
 use crate::document::{DocumentFormat, TextProjection};
+use crate::editor::table_layout::ReadOnlyTableShaper;
+use crate::org_semantic::display::OrgDisplayOptions;
 use crate::preview::{PreviewStyleId, preview_style, styled_document_inline};
+use crate::settings::EditorTableStyle;
 use gpui::{AnyElement, AvailableSpace, ListAlignment, ListState, ScrollHandle, Size, list, size};
-use std::cell::Cell;
+use std::{cell::Cell, sync::Mutex};
+
+#[derive(Default)]
+pub(super) struct PeekTableSettings {
+    pub(super) style: EditorTableStyle,
+    pub(super) display: OrgDisplayOptions,
+    pub(super) reveals: Vec<ByteRange>,
+    pub(super) resized: table_resize::ResizedTableLayouts,
+}
 
 pub(super) struct FoldReader {
     snapshot: DocumentSnapshot,
@@ -16,6 +27,9 @@ pub(super) struct FoldReader {
     indent_columns: usize,
     pub(super) vertical: ListState,
     pub(super) horizontal: ScrollHandle,
+    tables: Mutex<TableGeometryCache>,
+    table_settings: PeekTableSettings,
+    width_hint: Cell<Option<(Pixels, Pixels)>>,
     hinted_width: Cell<Pixels>,
     widest: Cell<Pixels>,
     measured: Cell<Option<(Pixels, Pixels, Size<Pixels>)>>,
@@ -27,6 +41,7 @@ impl FoldReader {
         range: ByteRange,
         path: PathBuf,
         syntax: Arc<syntax::EditorSyntaxService>,
+        table_settings: PeekTableSettings,
     ) -> Option<Self> {
         if range.is_empty() {
             return None;
@@ -66,6 +81,9 @@ impl FoldReader {
             indent_columns,
             vertical: ListState::new(count, ListAlignment::Top, px(40.)),
             horizontal: ScrollHandle::new(),
+            tables: Default::default(),
+            table_settings,
+            width_hint: Cell::default(),
             hinted_width: Cell::default(),
             widest: Cell::new(px(0.)),
             measured: Cell::default(),
@@ -96,8 +114,117 @@ impl FoldReader {
         (range.start, display)
     }
 
-    fn row(&self, index: usize, font_size: Pixels) -> (gpui::Div, bool) {
-        let (start, projection) = self.row_projection(index);
+    fn table_shaper<'a>(
+        &'a self,
+        font_size: Pixels,
+        window: &'a Window,
+    ) -> ReadOnlyTableShaper<'a> {
+        ReadOnlyTableShaper {
+            cache: &self.tables,
+            path: &self.path,
+            snapshot: &self.snapshot,
+            text_system: window.text_system(),
+            theme: current_theme(),
+            style: self.table_settings.style,
+            font_size: font_size.into(),
+            display_options: self.table_settings.display,
+            reveals: &self.table_settings.reveals,
+            resized: &self.table_settings.resized,
+        }
+    }
+
+    pub(super) fn preferred_card_width(
+        &self,
+        font_size: Pixels,
+        inset: Pixels,
+        available: Pixels,
+        window: &Window,
+    ) -> Pixels {
+        if available <= px(760.) {
+            return available;
+        }
+        if let Some((font, width)) = self.width_hint.get()
+            && font == font_size
+        {
+            return available.min(width);
+        }
+        let indices =
+            (self.first..self.first + self.count.min(VISIBLE_LINES) as u64).collect::<Vec<_>>();
+        let styles = syntax::SparseEditorStyleSnapshot::query_lines(
+            &self.path,
+            &self.snapshot,
+            &indices,
+            &self.syntax,
+        );
+        let mut width = px(760.);
+        let shaper = self.table_shaper(font_size, window);
+        let mut covered_until = ByteOffset(0);
+        for n in indices {
+            if let Some(style) = styles.snapshot.line(n).filter(|s| {
+                s.id == syntax::EditorStyleId::Table && s.source_range.start >= covered_until
+            }) && let Some((columns, metrics)) = shaper.measure(LineIndex(n), style)
+            {
+                covered_until = columns.source_range.end;
+                width = width.max(
+                    metrics.natural_widths.iter().copied().sum::<Pixels>()
+                        + metrics.pipe_width * (metrics.natural_widths.len() + 1)
+                        + inset,
+                );
+                if width >= px(960.) {
+                    break;
+                }
+            }
+        }
+        width = width.min(px(960.));
+        self.width_hint.set(Some((font_size, width)));
+        available.min(width)
+    }
+
+    fn shape_table_row(
+        &self,
+        index: usize,
+        style: &syntax::EditorLineStyle,
+        font_size: Pixels,
+        available: Pixels,
+        window: &Window,
+    ) -> Option<(Arc<TableVisualLayout>, syntax::BlockMetrics)> {
+        let line = LineIndex(self.first + index as u64);
+        let range = self.snapshot.line_content_range(line).ok()?;
+        let source = layout_map::VisibleSourceLine {
+            source_range: range,
+            visible_range: range,
+            display: layout_map::expand_tabs(self.snapshot.copy_range(range)),
+        };
+        let mut metrics = style
+            .metrics
+            .scaled(f32::from(font_size) / crate::typography::ContentFontSize::DEFAULT as f32);
+        let table = self.table_shaper(font_size, window).shape(
+            |measured| {
+                // Keep a few glyphs readable in every column of a very wide table.
+                // The reader's horizontal scroller handles the remaining width.
+                let min_width = measured.pipe_width * (measured.natural_widths.len() + 1)
+                    + measured
+                        .natural_widths
+                        .iter()
+                        .map(|w| (*w).min(measured.space_width * 4.))
+                        .sum::<Pixels>();
+                Some(available.max(min_width))
+            },
+            line,
+            &source,
+            style,
+            &mut metrics,
+        )?;
+        Some((table, metrics))
+    }
+
+    fn row(
+        &self,
+        index: usize,
+        font_size: Pixels,
+        available_width: Pixels,
+        window: &Window,
+    ) -> (gpui::Div, bool) {
         let n = self.first + index as u64;
         let styles = syntax::SparseEditorStyleSnapshot::query_lines(
             &self.path,
@@ -106,6 +233,13 @@ impl FoldReader {
             &self.syntax,
         );
         let style = styles.snapshot.line(n);
+        if let Some(style) = style.filter(|s| s.id == syntax::EditorStyleId::Table)
+            && let Some((table, metrics)) =
+                self.shape_table_row(index, style, font_size, available_width, window)
+        {
+            return (element::read_only_table_row(table, metrics), true);
+        }
+        let (start, projection) = self.row_projection(index);
         let verbatim = style.is_some_and(|s| {
             s.code_language.is_some()
                 || s.id == syntax::EditorStyleId::CodeBoundary
@@ -145,10 +279,11 @@ impl FoldReader {
         let typography = preview_style(PreviewStyleId::Base).typography;
         let heading = style.filter(|s| matches!(s.id, syntax::EditorStyleId::Heading(_)));
         let parsed = match DocumentFormat::from_path(&self.path) {
-            DocumentFormat::Markdown => self
-                .snapshot
-                .markdown_index()
-                .inline_for_row(start, &projection),
+            DocumentFormat::Markdown => self.snapshot.markdown_index().inline_for_row(
+                start,
+                &projection,
+                &self.table_settings.reveals,
+            ),
             DocumentFormat::Org => {
                 let text = &projection.text;
                 let body = heading.map_or(text.as_str(), |h| {
@@ -180,19 +315,22 @@ impl FoldReader {
         window: &mut Window,
         cx: &mut App,
     ) -> Size<Pixels> {
-        if self.count > VISIBLE_LINES {
-            return size(max_width, max_height);
-        }
         if let Some((w, font, natural)) = self.measured.get()
             && w == max_width
             && font == font_size
         {
             return size(natural.width, natural.height.min(max_height));
         }
+        self.widest.set(px(0.));
+        if self.count > VISIBLE_LINES {
+            self.measured
+                .set(Some((max_width, font_size, size(max_width, px(f32::MAX)))));
+            return size(max_width, max_height);
+        }
         let mut width = px(1.);
         let mut height = px(0.);
         for i in 0..self.count {
-            let (row, verbatim) = self.row(i, font_size);
+            let (row, fixed_width) = self.row(i, font_size, max_width, window);
             let mut row = row.into_any_element();
             let natural = row.layout_as_root(
                 size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
@@ -200,10 +338,10 @@ impl FoldReader {
                 cx,
             );
             width = width.max(natural.width);
-            if verbatim {
+            if fixed_width {
                 self.widest.set(self.widest.get().max(natural.width));
             }
-            height += if !verbatim && natural.width > max_width {
+            height += if !fixed_width && natural.width > max_width {
                 row.layout_as_root(
                     size(
                         AvailableSpace::Definite(max_width),
@@ -226,8 +364,8 @@ impl FoldReader {
         let reader = self.clone();
         let list_width = self.widest.get().max(viewport.width);
         let list = list(self.vertical.clone(), move |i, window, cx| {
-            let (row, verbatim) = reader.row(i, font_size);
-            if !verbatim {
+            let (row, fixed_width) = reader.row(i, font_size, viewport.width, window);
+            if !fixed_width {
                 return row.w(viewport.width).into_any_element();
             }
             let mut element = row.into_any_element();
@@ -303,3 +441,6 @@ impl FoldReader {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests;
