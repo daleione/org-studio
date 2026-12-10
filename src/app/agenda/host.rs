@@ -536,7 +536,7 @@ impl AgendaHost {
             self.state.inspector = None;
             self.state.sheet = super::state::AgendaSheet::None;
         }
-        self.list_state.splice(index..index + 1, 1);
+        self.list_state.remeasure_items(index..index + 1);
     }
 
     pub(crate) fn selected_task(&self) -> Option<crate::agenda::TaskKey> {
@@ -732,7 +732,13 @@ mod tests {
         host.page_query.result = Some(result.clone());
         host.publish(result.clone());
         host.state.select_row(0);
+        let anchor = gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(6.),
+        };
+        host.list_state.scroll_to(anchor);
         host.toggle_day_group(first);
+        assert_eq!(host.list_state.logical_scroll_top(), anchor);
         assert!(host.state.collapsed_days.contains(&first));
         assert!(host.state.selected.is_none());
         assert!(host.state.inspector.is_none());

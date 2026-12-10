@@ -240,7 +240,11 @@ impl WorkspaceWindow {
         }
     }
 
-    pub(super) fn prepare_file_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app) fn prepare_file_tree(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.file_manager.tree.can_preview_files = window.can_preview_files();
         if !self.file_manager.sidebar_visible || self.content_route != ContentRoute::Document {
             self.file_manager.tree.pending_open = None;
@@ -660,13 +664,11 @@ impl WorkspaceWindow {
         {
             self.file_manager.tree.pending_open = Some((entry.path.to_path_buf(), focus_editor));
             self.open(entry.path.to_path_buf(), cx);
-        } else if focus_editor {
-            let url = objc2_foundation::NSURL::fileURLWithPath(
-                &objc2_foundation::NSString::from_str(&entry.path.to_string_lossy()),
-            );
-            if !objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url) {
-                self.show_dired_operation_error(self.language.text("files.open_failed"), cx);
-            }
+        } else if focus_editor
+            && !objc2_foundation::NSURL::from_file_path(entry.path.as_ref())
+                .is_some_and(|url| objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url))
+        {
+            self.show_dired_operation_error(self.language.text("files.open_failed"), cx);
         }
     }
 }

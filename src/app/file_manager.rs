@@ -8,8 +8,9 @@ use std::{
 };
 
 use gpui::{
-    Context, CursorStyle, Entity, InteractiveElement, ListAlignment, ListOffset, ListState,
-    MouseButton, ParentElement, PathPromptOptions, Styled, Window, div, list, prelude::*, px, rgb,
+    Context, CursorStyle, Entity, InteractiveElement, MouseButton, ParentElement,
+    PathPromptOptions, Pixels, ScrollStrategy, Styled, UniformListScrollHandle, Window, div, point,
+    prelude::*, px, rgb, uniform_list,
 };
 
 use super::{ContentRoute, DiredStatus, WorkspaceLoadState, WorkspaceWindow};
@@ -19,13 +20,15 @@ use crate::{
         OperationPlan, scan_directory_cancellable,
     },
     motion::{Easing, MotionSpec, Tween},
-    navigation::{NavigationCause, SelectionIntent, TransactionId, ViewRevision},
+    navigation::{NavigationCause, SelectionIntent},
     theme::current_theme,
 };
 
 mod breadcrumb;
 mod operations;
 pub(crate) mod sidebar;
+#[cfg(test)]
+mod tests;
 mod tree;
 mod watch;
 #[cfg(feature = "visual-check")]
@@ -53,6 +56,10 @@ enum DiredContextAction {
 pub(super) const SIDEBAR_MOTION: MotionSpec =
     MotionSpec::new(Duration::from_millis(170), Easing::EaseOutCubic);
 
+fn dired_row_height() -> Pixels {
+    ui_px(34.0)
+}
+
 pub(crate) struct FileManagerHost {
     directory_watch: Option<watch::DirectoryWatch>,
     directories: DirectoryStore,
@@ -74,9 +81,7 @@ pub(crate) struct FileManagerHost {
     operation_task: Option<gpui::Task<()>>,
     operation_busy: bool,
     context_menu: Option<DiredContextMenu>,
-    list_state: ListState,
-    pending_presentation: Option<(TransactionId, ViewRevision, usize, f32)>,
-    presentation_scheduled: bool,
+    dired_scroll: UniformListScrollHandle,
 }
 
 impl FileManagerHost {
@@ -102,9 +107,7 @@ impl FileManagerHost {
             operation_task: None,
             operation_busy: false,
             context_menu: None,
-            list_state: ListState::new(0, ListAlignment::Top, px(80.0)),
-            pending_presentation: None,
-            presentation_scheduled: false,
+            dired_scroll: UniformListScrollHandle::new(),
         }
     }
 
@@ -161,32 +164,20 @@ impl FileManagerHost {
 }
 
 impl WorkspaceWindow {
-    pub(crate) fn schedule_file_manager_presentation(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.file_manager.pending_presentation.is_some()
-            && !self.file_manager.presentation_scheduled
-        {
-            self.file_manager.presentation_scheduled = true;
-            cx.on_next_frame(window, |this, _, cx| {
-                this.file_manager.presentation_scheduled = false;
-                if let Some((transaction, revision, rank, offset)) =
-                    this.file_manager.pending_presentation.take()
-                    && this.file_manager.session.as_ref().is_some_and(|session| {
-                        session.presentation_is_current(transaction, revision)
-                    })
-                {
-                    this.file_manager.list_state.scroll_to(ListOffset {
-                        item_ix: rank,
-                        offset_in_item: px(offset),
-                    });
-                }
-                cx.notify();
-            });
+    fn capture_dired_viewport(&mut self) {
+        if let Some(session) = &mut self.file_manager.session {
+            let top = -self
+                .file_manager
+                .dired_scroll
+                .0
+                .borrow()
+                .base_handle
+                .offset()
+                .y;
+            let height = dired_row_height();
+            let rank = (top / height) as usize;
+            session.capture_viewport(rank, f32::from(top - height * rank));
         }
-        self.prepare_file_tree(window, cx);
     }
 
     pub(crate) fn document_path<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a std::path::Path> {
@@ -249,12 +240,11 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let directory = intent.target.clone();
+        self.capture_dired_viewport();
         let session = self
             .file_manager
             .session
             .get_or_insert_with(|| DiredSession::empty(directory));
-        let viewport = self.file_manager.list_state.logical_scroll_top();
-        session.capture_viewport(viewport.item_ix, f32::from(viewport.offset_in_item));
         let load = session.begin_navigation(intent);
         self.start_file_manager_load(load, cx);
     }
@@ -342,15 +332,16 @@ impl WorkspaceWindow {
                 .as_mut()
                 .and_then(|session| session.apply_directory(&load, &snapshot))
             {
-                self.file_manager.list_state.reset(commit.item_count);
-                self.file_manager.pending_presentation = commit.presentation_rank.map(|rank| {
-                    (
-                        commit.transaction_id,
-                        commit.view_revision,
-                        rank,
-                        commit.presentation_offset,
-                    )
-                });
+                let scroll = UniformListScrollHandle::new();
+                if let Some(rank) = commit.presentation_rank {
+                    let top = dired_row_height() * rank + px(commit.presentation_offset);
+                    scroll
+                        .0
+                        .borrow()
+                        .base_handle
+                        .set_offset(point(px(0.), -top));
+                }
+                self.file_manager.dired_scroll = scroll;
             }
         }
         if std::mem::take(&mut self.file_manager.refresh_pending) {
@@ -359,11 +350,12 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn dired_history(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let viewport = self.file_manager.list_state.logical_scroll_top();
-        let load = self.file_manager.session.as_mut().and_then(|session| {
-            session.capture_viewport(viewport.item_ix, viewport.offset_in_item.to_f64() as f32);
-            session.begin_history_navigation(forward)
-        });
+        self.capture_dired_viewport();
+        let load = self
+            .file_manager
+            .session
+            .as_mut()
+            .and_then(|session| session.begin_history_navigation(forward));
         if let Some(load) = load {
             self.start_file_manager_load(load, cx);
         }
@@ -411,12 +403,7 @@ impl WorkspaceWindow {
     pub(crate) fn dired_move(&mut self, delta: i64, cx: &mut Context<Self>) {
         if let Some(session) = self.file_manager.session.as_mut() {
             session.move_cursor(delta);
-            if let Some(id) = session.cursor()
-                && let Some(index) = session.entries().iter().position(|entry| entry.id == id)
-                && self.content_route == ContentRoute::FileManager
-            {
-                self.file_manager.list_state.scroll_to_reveal_item(index);
-            }
+            self.reveal_dired_cursor();
             cx.notify();
         }
     }
@@ -550,17 +537,16 @@ impl WorkspaceWindow {
     }
 
     fn reveal_dired_cursor(&self) {
-        let Some(session) = self.file_manager.session.as_ref() else {
-            return;
-        };
-        let Some(id) = session.cursor() else {
-            return;
-        };
-        let Some(index) = session.entries().iter().position(|entry| entry.id == id) else {
-            return;
-        };
-        if self.content_route == ContentRoute::FileManager {
-            self.file_manager.list_state.scroll_to_reveal_item(index);
+        if self.content_route == ContentRoute::FileManager
+            && let Some(index) = self
+                .file_manager
+                .session
+                .as_ref()
+                .and_then(DiredSession::cursor_rank)
+        {
+            self.file_manager
+                .dired_scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
         }
     }
     pub(crate) fn show_dired_shortcuts(&mut self, cx: &mut Context<Self>) {
@@ -825,27 +811,30 @@ impl WorkspaceWindow {
             )
             .child(
                 div().flex_1().min_h(px(0.0)).child(
-                    list(
-                        self.file_manager.list_state.clone(),
-                        move |index, window, cx| {
-                            let drag_sources = if marks.contains_key(&entries[index].id) {
-                                operation_targets.clone()
-                            } else if matches!(entries[index].kind, EntryKind::Parent) {
-                                Arc::from([])
-                            } else {
-                                vec![entries[index].path.clone()].into()
-                            };
-                            dired_row(
-                                entity.clone(),
-                                &entries[index],
-                                marks.get(&entries[index].id).copied(),
-                                cursor == Some(entries[index].id),
-                                drag_sources,
-                                window,
-                                cx,
-                            )
-                        },
-                    )
+                    uniform_list("dired-entries", entries.len(), move |range, window, cx| {
+                        entries[range]
+                            .iter()
+                            .map(|entry| {
+                                let drag_sources = if marks.contains_key(&entry.id) {
+                                    operation_targets.clone()
+                                } else if matches!(entry.kind, EntryKind::Parent) {
+                                    Arc::from([])
+                                } else {
+                                    vec![entry.path.clone()].into()
+                                };
+                                dired_row(
+                                    entity.clone(),
+                                    entry,
+                                    marks.get(&entry.id).copied(),
+                                    cursor == Some(entry.id),
+                                    drag_sources,
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .collect()
+                    })
+                    .track_scroll(&self.file_manager.dired_scroll)
                     .size_full(),
                 ),
             )
@@ -946,7 +935,7 @@ fn dired_row(
     let row = div()
         .id(("dired-row", id.0 as usize))
         .w_full()
-        .h(ui_px(34.0))
+        .h(dired_row_height())
         .px_3()
         .flex()
         .items_center()

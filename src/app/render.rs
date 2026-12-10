@@ -371,7 +371,7 @@ impl Render for WorkspaceWindow {
         }
         self.status_shell_tick(window, cx);
         window.set_window_title(&self.window_title(cx));
-        self.schedule_file_manager_presentation(window, cx);
+        self.prepare_file_tree(window, cx);
         if self.scroll_benchmark.is_some() && !self.minimap_visible {
             window.request_animation_frame();
         }

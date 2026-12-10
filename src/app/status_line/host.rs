@@ -182,10 +182,7 @@ impl WorkspaceWindow {
     pub(crate) fn dired_status_snapshot(&self, pane: PaneId) -> Option<StatusLineSnapshot> {
         let session = self.file_manager.session()?;
         let total = session.entries().len();
-        let selected = session
-            .cursor()
-            .and_then(|id| session.entries().iter().position(|entry| entry.id == id))
-            .map_or(0, |index| index + 1);
+        let selected = session.cursor_rank().map_or(0, |index| index + 1);
         let directory = session
             .directory()
             .file_name()

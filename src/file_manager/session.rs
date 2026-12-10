@@ -114,6 +114,9 @@ impl DiredSession {
     pub fn cursor(&self) -> Option<EntryId> {
         self.cursor
     }
+    pub(crate) fn cursor_rank(&self) -> Option<usize> {
+        self.snapshot.rank_of(&self.cursor?)
+    }
     pub fn view_revision(&self) -> ViewRevision {
         self.view_revision
     }
@@ -132,8 +135,7 @@ impl DiredSession {
     }
 
     pub fn selected(&self) -> Option<&FileEntry> {
-        self.cursor
-            .and_then(|id| self.snapshot.rank_of(&id))
+        self.cursor_rank()
             .and_then(|rank| self.snapshot.item_at(rank))
     }
 
@@ -316,7 +318,7 @@ impl DiredSession {
                     .rank_of(&id)
                     .map(|rank| (Some(rank), viewport.offset_from_viewport_start))
             })
-            .unwrap_or_else(|| (self.cursor.and_then(|id| self.snapshot.rank_of(&id)), 0.0));
+            .unwrap_or_else(|| (self.cursor_rank(), 0.0));
         Some(NavigationCommit {
             transaction_id: load.transaction_id,
             view_revision: self.view_revision,
@@ -429,10 +431,7 @@ impl DiredSession {
             self.cursor = None;
             return;
         }
-        let current = self
-            .cursor
-            .and_then(|id| self.snapshot.rank_of(&id))
-            .unwrap_or(0) as i64;
+        let current = self.cursor_rank().unwrap_or(0) as i64;
         let rank = current
             .saturating_add(delta)
             .clamp(0, self.snapshot.len() as i64 - 1) as usize;
