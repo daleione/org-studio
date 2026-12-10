@@ -168,7 +168,7 @@ pub(super) fn schedule_minimap_layout_preparation(
             let styles = style_query.snapshot;
 
             let tables = ReadOnlyTableShaper {
-                cache: &request.table_cache,
+                preferred_widths_em: None,
                 path: &request.key.path,
                 snapshot: &request.snapshot,
                 text_system: &text_system,
@@ -237,6 +237,10 @@ pub(super) fn schedule_minimap_layout_preparation(
                 } else if line_style.id == syntax::EditorStyleId::Table
                     && !folded
                     && let Some(table) = tables.shape(
+                        request
+                            .table_cache
+                            .lock()
+                            .expect("table geometry cache poisoned"),
                         |_| {
                             layout.soft_wrap().then(|| {
                                 crate::editor::table_layout::editor_table_width(px(row_wrap_width))

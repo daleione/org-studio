@@ -282,7 +282,7 @@ pub(super) fn schedule_minimap_raster(
         {
             let text_system = gpui::WindowTextSystem::new(text_system);
             let shaper = crate::editor::table_layout::ReadOnlyTableShaper {
-                cache: &request.table_cache,
+                preferred_widths_em: None,
                 path: &request.path,
                 snapshot: &request.snapshot,
                 text_system: &text_system,
@@ -316,6 +316,10 @@ pub(super) fn schedule_minimap_raster(
                 };
                 let mut metrics = style.metrics.scaled(baseline / crate::editor::LINE_HEIGHT);
                 let Some(table) = shaper.shape(
+                    request
+                        .table_cache
+                        .lock()
+                        .expect("table geometry cache poisoned"),
                     |_| {
                         request.layout.soft_wrap().then(|| {
                             crate::editor::table_layout::editor_table_width(gpui::px(

@@ -44,6 +44,12 @@ impl RuledTableRow {
     pub(super) const EDGE: f32 = 2.;
     pub(super) const DIVIDER: f32 = 1.;
 
+    /// The horizontal rule's ink, relative to the separator's text origin.
+    pub(super) fn separator_band(line_height: Pixels) -> Range<Pixels> {
+        let top = (line_height - px(Self::DIVIDER)) / 2.;
+        top..top + px(Self::DIVIDER)
+    }
+
     pub(super) fn rules(
         self,
         table: &TableVisualLayout,
@@ -70,11 +76,12 @@ impl RuledTableRow {
             line(left, top, right - left, edge, TableRuleInk::Accent(0.68));
         }
         if self.kind == TableRowKind::Separator {
+            let band = Self::separator_band(line_height);
             line(
                 left,
-                origin.y + (line_height - divider) / 2.,
+                origin.y + band.start,
                 right - left,
-                divider,
+                band.end - band.start,
                 TableRuleInk::Accent(0.40),
             );
         }

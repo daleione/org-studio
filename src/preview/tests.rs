@@ -4122,3 +4122,55 @@ fn outline_entries_preserve_titles_and_deep_levels() {
         assert_eq!(entries[1].line, 3);
     }
 }
+
+#[gpui::test]
+fn reading_sticky_table_header_scrolls_off_with_its_table(cx: &mut gpui::TestAppContext) {
+    for (path, rule) in [("plants.org", "|---+---|"), ("plants.md", "|---|---|")] {
+        let source = format!(
+            "Notes\n\n| Tree | Habitat |\n{rule}\n{}\n{}",
+            "| Oak | Forest |\n".repeat(40),
+            "Paragraph\n\n".repeat(50)
+        );
+        let (workspace, view) =
+            cx.add_window_view(|_, _| WorkspaceWindow::with_split_layout(false));
+        view.simulate_resize(gpui::size(gpui::px(700.), gpui::px(440.)));
+        view.update(|_, cx| {
+            workspace.update(cx, |w, cx| {
+                w.show_reading(cx);
+                assert!(w.apply_load_result(0, Ok(loaded_document(path, &source)), cx));
+            })
+        });
+        view.run_until_parked();
+        let panel = view.read(|cx| {
+            workspace
+                .read(cx)
+                .reading_panel_for(crate::app::PaneSide::Left)
+                .unwrap()
+        });
+        let last = view.read(|cx| {
+            let panel = panel.read(cx);
+            let map = panel.document().display_map.as_ref().unwrap();
+            panel
+                .visible_rows()
+                .iter()
+                .rposition(|&r| map.table_projection(r).is_some())
+                .unwrap()
+        });
+        assert!(view.debug_bounds("sticky-table-header").is_none());
+        let mut scroll_to = |item_ix, offset| {
+            panel.update(view, |p, cx| {
+                p.scroll_to(gpui::ListOffset {
+                    item_ix,
+                    offset_in_item: gpui::px(offset),
+                });
+                cx.notify();
+            });
+            view.run_until_parked();
+            view.debug_bounds("sticky-table-header")
+        };
+        let pinned = scroll_to(last - 8, 0.).unwrap();
+        let leaving = scroll_to(last, 8.).unwrap();
+        assert!(leaving.top() < pinned.top());
+        assert!(scroll_to(last + 1, 0.).is_none());
+    }
+}

@@ -1700,7 +1700,7 @@ mod tests {
             ) = (expected, actual)
             {
                 table_rows += 1;
-                assert!(actual.table().same_geometry(expected.table()));
+                assert!(actual.same_geometry(expected));
             }
         }
         assert_eq!(table_rows, 4);

@@ -20,7 +20,10 @@ use super::{
     DocumentFormat,
     markdown::{MarkdownBlock, MarkdownKind},
     parse_document_inline,
-    view::{ReadingInteraction, SelectableReadingText, reading_row_selection, styled_inline_runs},
+    view::{
+        ReadingInteraction, SelectableReadingText, reading_row_selection, reading_search_ranges,
+        reading_segment_selection, styled_inline_runs,
+    },
 };
 
 #[cfg(test)]
@@ -37,27 +40,23 @@ const MIN_COLUMN_CONTENT_CHARS: usize = 4;
 const TABLE_FRAME_WIDTH_PX: f32 = 2.0;
 
 #[derive(Clone, Debug)]
-pub(crate) struct TableRenderProjection {
+struct TableRenderProjection {
+    group_id: BlockId,
+    format: DocumentFormat,
+    header: source_table::TableHeader,
     columns: Arc<[TableColumnSpec]>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct TableRowProjection {
     table: Arc<TableRenderProjection>,
-    group_id: BlockId,
-    format: DocumentFormat,
     cells: Arc<[TableCell]>,
     displays: Arc<OnceLock<Vec<super::display_map::DisplayRuns>>>,
     separator: bool,
-    header: bool,
-    first: bool,
+    index: usize,
 }
 
 impl TableRenderProjection {
-    pub(crate) fn columns(&self) -> &[TableColumnSpec] {
-        &self.columns
-    }
-
     #[cfg(test)]
     pub(crate) fn resolve(&self) -> ResolvedTable {
         let mut cursor = PIPE_WIDTH_PX;
@@ -84,10 +83,6 @@ impl TableRenderProjection {
             columns: columns.into(),
             separators: separators.into(),
         }
-    }
-
-    pub(crate) fn same_geometry(&self, other: &Self) -> bool {
-        self.columns == other.columns
     }
 
     pub(crate) fn resolve_for_viewport(
@@ -159,16 +154,19 @@ pub(crate) struct ShapedTableCells {
 }
 
 impl TableRowProjection {
-    pub(crate) fn table(&self) -> &TableRenderProjection {
-        &self.table
+    pub(crate) fn same_geometry(&self, other: &Self) -> bool {
+        self.is_first() == other.is_first()
+            && self.is_header() == other.is_header()
+            && self.is_separator() == other.is_separator()
+            && self.columns() == other.columns()
     }
 
     pub(crate) fn columns(&self) -> &[TableColumnSpec] {
-        self.table.columns()
+        &self.table.columns
     }
 
     pub(crate) fn group_id(&self) -> BlockId {
-        self.group_id
+        self.table.group_id
     }
 
     pub(crate) fn cells(&self) -> &[TableCell] {
@@ -180,11 +178,11 @@ impl TableRowProjection {
     }
 
     pub(crate) fn is_header(&self) -> bool {
-        self.header
+        self.index < self.table.header.rows
     }
 
     pub(crate) fn is_first(&self) -> bool {
-        self.first
+        self.index == 0
     }
 
     pub(crate) fn resolved_reading_layout(
@@ -273,7 +271,7 @@ impl TableRowProjection {
                         let parsed = self
                             .cells
                             .get(index)
-                            .map(|cell| parse_document_inline(self.format, cell.text(source)))
+                            .map(|cell| parse_document_inline(self.table.format, cell.text(source)))
                             .unwrap_or_default();
                         super::display_map::DisplayRuns {
                             math: super::math::MathRow::new(&parsed.text, &parsed.spans),
@@ -309,7 +307,7 @@ impl TableRowProjection {
         let inherited = gpui::TextStyle {
             font_family: table_font.family,
             font_fallbacks: table_font.fallbacks,
-            font_weight: if self.header {
+            font_weight: if self.is_header() {
                 FontWeight::SEMIBOLD
             } else {
                 FontWeight::NORMAL
@@ -395,7 +393,7 @@ impl TableRowProjection {
                 let text = self
                     .cells
                     .get(index)
-                    .map(|cell| parse_document_inline(self.format, cell.text(source)).text)
+                    .map(|cell| parse_document_inline(self.table.format, cell.text(source)).text)
                     .unwrap_or_default();
                 wrap_display_text(&text, content_columns[index])
             })
@@ -486,6 +484,9 @@ impl TableColumnSpec {
 pub(crate) fn test_table_projection() -> TableRowProjection {
     TableRowProjection {
         table: Arc::new(TableRenderProjection {
+            group_id: 0,
+            format: DocumentFormat::Org,
+            header: Default::default(),
             columns: Arc::from([
                 TableColumnSpec {
                     width_chars: 5,
@@ -498,8 +499,6 @@ pub(crate) fn test_table_projection() -> TableRowProjection {
             ]),
         }),
         displays: Arc::default(),
-        group_id: 0,
-        format: DocumentFormat::Org,
         cells: Arc::from([
             TableCell {
                 text_range: 1..6,
@@ -511,8 +510,7 @@ pub(crate) fn test_table_projection() -> TableRowProjection {
             },
         ]),
         separator: false,
-        header: false,
-        first: true,
+        index: 0,
     }
 }
 
@@ -596,55 +594,38 @@ pub(crate) fn build_table_styles(
     text: &dyn TextSnapshot,
     blocks: &BlockArena,
 ) -> HashMap<BlockId, TableRowProjection> {
-    let nodes = blocks.nodes();
-    let mut result = HashMap::new();
-    let mut start = 0;
-    while start < nodes.len() {
-        if !matches!(nodes[start].kind, BlockKind::TableRow) {
-            start += 1;
-            continue;
-        }
-        let mut end = start + 1;
-        while end < nodes.len() && matches!(nodes[end].kind, BlockKind::TableRow) {
-            end += 1;
-        }
-        let rows = nodes[start..end].iter().map(|node| node.content);
-        result.extend((start as BlockId..).zip(project_table_rows(
-            text,
-            DocumentFormat::Org,
-            start as BlockId,
-            rows,
-        )));
-        start = end;
-    }
-    result
+    let rows = blocks
+        .nodes()
+        .iter()
+        .map(|node| matches!(node.kind, BlockKind::TableRow).then_some(node.content));
+    project_tables(text, DocumentFormat::Org, rows)
 }
 
 pub(crate) fn build_markdown_table_styles(
     text: &dyn TextSnapshot,
     blocks: &[MarkdownBlock],
 ) -> HashMap<BlockId, TableRowProjection> {
-    let mut result = HashMap::new();
-    let mut start = 0;
-    while start < blocks.len() {
-        if !matches!(blocks[start].kind, MarkdownKind::TableRow) {
-            start += 1;
-            continue;
-        }
-        let mut end = start + 1;
-        while end < blocks.len() && matches!(blocks[end].kind, MarkdownKind::TableRow) {
-            end += 1;
-        }
-        let rows = blocks[start..end].iter().map(|block| block.source);
-        result.extend((start as BlockId..).zip(project_table_rows(
-            text,
-            DocumentFormat::Markdown,
-            start as BlockId,
-            rows,
-        )));
-        start = end;
+    let rows = blocks
+        .iter()
+        .map(|block| matches!(block.kind, MarkdownKind::TableRow).then_some(block.source));
+    project_tables(text, DocumentFormat::Markdown, rows)
+}
+
+fn project_tables(
+    text: &dyn TextSnapshot,
+    format: DocumentFormat,
+    rows: impl Iterator<Item = Option<ByteRange>>,
+) -> HashMap<BlockId, TableRowProjection> {
+    let mut rows = rows.enumerate();
+    let mut tables = HashMap::new();
+    while let Some((start, row)) = rows.next() {
+        let Some(first) = row else { continue };
+        // A non-table block ends this group. Enumeration preserves the next group's source ID.
+        let ranges = std::iter::once(first).chain(rows.by_ref().map_while(|(_, range)| range));
+        let group_id = start as BlockId;
+        tables.extend((group_id..).zip(project_table_rows(text, format, group_id, ranges)));
     }
-    result
+    tables
 }
 
 fn project_table_rows(
@@ -654,41 +635,48 @@ fn project_table_rows(
     rows: impl Iterator<Item = ByteRange>,
 ) -> impl Iterator<Item = TableRowProjection> {
     let mut widths = Vec::new();
-    let parsed = rows
-        .map(|range| {
-            let source = text.copy_range(range);
-            let separator = is_separator(&source);
-            let cells = parse_cells(&source, format);
-            if !separator {
-                widths.resize(widths.len().max(cells.len()), 1);
-                for (index, cell) in cells.iter().enumerate() {
-                    let display = parse_document_inline(format, cell.text(&source));
-                    widths[index] = widths[index]
+    let mut alignments = None;
+    let mut parsed = Vec::new();
+    for range in rows {
+        let source = text.copy_range(range);
+        let line = source_table::parse_line(&source, format);
+        widths.resize(widths.len().max(line.cells.len()), 1);
+        if line.separator && alignments.is_none() {
+            alignments = Some(
+                line.cells
+                    .iter()
+                    .map(|cell| cell.separator_alignment.alignment())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let cells = line
+            .cells
+            .into_iter()
+            .zip(&mut widths)
+            .map(|(cell, width)| {
+                if !line.separator {
+                    let display = parse_document_inline(format, &source[cell.text_range.clone()]);
+                    *width = (*width)
                         .max(UnicodeWidthStr::width(display.text.as_str()))
                         .min(MAX_COLUMN_WIDTH);
                 }
-            }
-            (
-                separator,
-                cells,
-                separator.then(|| parse_separator_alignments(&source, format)),
-            )
-        })
-        .collect::<Vec<_>>();
-    let columns = widths.len().max(
-        parsed
-            .iter()
-            .map(|(_, cells, _)| cells.len())
-            .max()
-            .unwrap_or(0),
-    );
-    widths.resize(columns, 1);
-    let mut alignments = parsed
-        .iter()
-        .find_map(|(_, _, alignments)| alignments.clone())
-        .unwrap_or_default();
-    alignments.resize(columns, Alignment::Left);
+                TableCell {
+                    text_range: cell.text_range,
+                    align_right: format == DocumentFormat::Org && cell.align_right,
+                }
+            })
+            .collect::<Arc<[_]>>();
+        parsed.push((line.separator, cells));
+    }
+    let mut alignments = alignments.unwrap_or_default();
+    alignments.resize(widths.len(), Alignment::Left);
     let table = Arc::new(TableRenderProjection {
+        group_id,
+        format,
+        header: source_table::TableHeader::from_separators(
+            format,
+            parsed.iter().map(|(separator, _)| *separator),
+        ),
         columns: widths
             .into_iter()
             .zip(alignments)
@@ -698,22 +686,16 @@ fn project_table_rows(
             })
             .collect::<Arc<[_]>>(),
     });
-    let separator_index = parsed.iter().position(|(separator, _, _)| *separator);
     parsed
         .into_iter()
         .enumerate()
-        .map(
-            move |(position, (separator, cells, _))| TableRowProjection {
-                displays: Arc::default(),
-                table: table.clone(),
-                group_id,
-                format,
-                cells: cells.into(),
-                separator,
-                header: separator_index.is_some_and(|separator| position < separator),
-                first: position == 0,
-            },
-        )
+        .map(move |(index, (separator, cells))| TableRowProjection {
+            displays: Arc::default(),
+            table: table.clone(),
+            cells,
+            separator,
+            index,
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -740,11 +722,17 @@ pub(crate) fn render_table_row(
             }));
     }
     let displays = projection.display_cell_runs(source);
-    let selection_text_len = displays
-        .iter()
-        .map(|display| display.text.len())
-        .sum::<usize>()
-        + displays.len().saturating_sub(1);
+    let selection = interaction.and_then(|interaction| {
+        let text_len = displays
+            .iter()
+            .map(|display| display.text.len())
+            .sum::<usize>()
+            + displays.len().saturating_sub(1);
+        reading_row_selection(interaction, row_id, text_len)
+    });
+    let search_row = interaction
+        .filter(|i| !i.search_ranges.is_empty())
+        .and_then(|i| i.document.projection.source_row(row_id));
     let mut text_offset = 0;
     let mut elements: Vec<AnyElement> = Vec::with_capacity(projection.columns().len());
     for (index, (column, display)) in projection.columns().iter().zip(displays).enumerate() {
@@ -752,50 +740,28 @@ pub(crate) fn render_table_row(
         let cell = projection.cells.get(index);
         let align_right =
             column.alignment == Alignment::Right || cell.is_some_and(TableCell::align_right);
-        let mut search_ranges = Vec::new();
-        if let Some(interaction) = interaction
-            && let Some(cell) = cell
-            && let Some(row) = interaction.document.projection.source_row(row_id)
-        {
-            let raw = cell.text(source);
-            let segments = super::display_map::exact_source_segments(
-                raw,
-                raw,
-                &display.text,
-                &display.inline_spans,
-                row.content.range.start.0 + cell.text_range.start as u64,
-            );
-            for (source, display) in segments {
-                let first = interaction
-                    .search_ranges
-                    .partition_point(|range| range.end <= source.start);
-                for range in interaction.search_ranges[first..]
-                    .iter()
-                    .take_while(|range| range.start < source.end)
-                {
-                    let start = (range.start.0.max(source.start.0) - source.start.0) as usize;
-                    let end = (range.end.0.min(source.end.0) - source.start.0) as usize;
-                    search_ranges.push((
-                        display.start + start..display.start + end,
-                        Some(*range) == interaction.search_current,
-                    ));
-                }
-            }
-        }
-        let cell_runs = display.clone();
-        let text = display.text.clone();
-        let text_len = text.len();
-        let styled = styled_inline_runs(text, display.inline_spans.clone(), style);
+        let text_len = display.text.len();
+        let styled = styled_inline_runs(display.text.clone(), display.inline_spans.clone(), style);
         let cell_text = if let Some(interaction) = interaction {
-            let selection = reading_row_selection(interaction, row_id, selection_text_len)
-                .and_then(|(selection, include_newline)| {
-                    let start = selection.start.max(text_offset);
-                    let end = selection.end.min(text_offset + text_len);
-                    (start < end).then_some((
-                        start - text_offset..end - text_offset,
-                        include_newline && end == selection_text_len,
-                    ))
-                });
+            let selection =
+                reading_segment_selection(selection.clone(), text_offset..text_offset + text_len);
+            let search_ranges = if let (Some(row), Some(cell)) = (&search_row, cell) {
+                let raw = cell.text(source);
+                let segments = super::display_map::exact_source_segments(
+                    raw,
+                    raw,
+                    &display.text,
+                    &display.inline_spans,
+                    row.content.range.start.0 + cell.text_range.start as u64,
+                );
+                reading_search_ranges(
+                    &interaction.search_ranges,
+                    interaction.search_current,
+                    &segments,
+                )
+            } else {
+                Vec::new()
+            };
             SelectableReadingText::new(
                 format!("reading-table-cell-{row_id}-{index}"),
                 styled,
@@ -804,13 +770,13 @@ pub(crate) fn render_table_row(
                 selection,
             )
             .with_text_offset(text_offset)
-            .with_inline_fonts(&cell_runs, style, zoom, index + 1)
+            .with_inline_fonts(display, style, zoom, index + 1)
             .with_search_ranges(search_ranges)
             .restrict_drag_to_bounds()
-            .with_links(cell_runs.inline_spans.clone(), interaction)
+            .with_links(display.inline_spans.clone(), interaction)
             .into_any_element()
         } else {
-            super::view::inline_text::ReadingText::inline(styled, &cell_runs, style, zoom)
+            super::view::inline_text::ReadingText::inline(styled, display, style, zoom)
                 .into_any_element()
         };
         let right_rule = projection.has_right_rule(index, style);
@@ -895,27 +861,89 @@ pub(crate) fn render_table_row(
         .child(scroller)
 }
 
-fn is_separator(source: &str) -> bool {
-    source_table::is_separator(source)
-}
-
-fn parse_cells(source: &str, format: DocumentFormat) -> Vec<TableCell> {
-    source_table::parse_line(source, format)
-        .cells
-        .into_iter()
-        .map(|cell| TableCell {
-            text_range: cell.text_range,
-            align_right: format == DocumentFormat::Org && cell.align_right,
-        })
-        .collect()
-}
-
-fn parse_separator_alignments(source: &str, format: DocumentFormat) -> Vec<Alignment> {
-    source_table::parse_line(source, format)
-        .cells
-        .into_iter()
-        .map(|cell| cell.separator_alignment.alignment())
-        .collect()
+/// Resolve against GPUI's measured list after prepaint, including wheel and minimap scrolls.
+pub(super) fn sticky_header(
+    state: &super::ReadingRenderState,
+    available_width: f32,
+    style: super::PreviewStyle,
+) -> impl IntoElement + use<> {
+    let list = state.list_state.clone();
+    let visible = state.visible_rows.clone();
+    let doc = state.document.clone();
+    let handles = state.table_scroll_handles.clone();
+    let zoom = state.zoom;
+    gpui::canvas(
+        move |viewport, window, cx| {
+            let offset = list.logical_scroll_top();
+            let map = doc.display_map.as_ref()?;
+            let row = *visible.get(offset.item_ix)?;
+            let projection = map.table_projection(row)?;
+            let pinned = projection.table.header.pinned_len();
+            if pinned == 0 {
+                return None;
+            }
+            let group = projection.group_id();
+            let belongs = |row: usize| {
+                map.table_projection(row)
+                    .is_some_and(|r| r.group_id() == group)
+            };
+            let start = visible[..offset.item_ix].partition_point(|&r| !belongs(r));
+            let end = offset.item_ix + visible[offset.item_ix..].partition_point(|&r| belongs(r));
+            let rows = &visible[start..end];
+            if pinned >= rows.len()
+                || (start == offset.item_ix
+                    && offset.offset_in_item <= px(map.layout(row, style).margin_top * zoom))
+                || px(projection.table.header.rows as f32
+                    * style.typography.body_line_height
+                    * zoom)
+                    >= viewport.size.height
+            {
+                return None;
+            }
+            let last = *rows.last()?;
+            let mut after = map.layout(last, style).scaled(zoom).margin_bottom;
+            if end == visible.len() && last + 1 < doc.projection.rows.len() {
+                after += style.spacing.content_padding_bottom * zoom;
+            }
+            let bottom = list
+                .bounds_for_item(end - 1)
+                .map_or(viewport.bottom(), |b| b.bottom() - px(after));
+            let layout = map.reading_table_layout(row, available_width, zoom, style)?;
+            let mut header = div().w_full().bg(rgb(style.palette.background));
+            for &r in &rows[..pinned] {
+                header = header.child(render_table_row(
+                    &map.runs(r).text,
+                    map.table_projection(r)?,
+                    &layout,
+                    zoom,
+                    r,
+                    handles.get(&group),
+                    style,
+                    None,
+                ));
+            }
+            let width = px(available_width)
+                .min((viewport.size.width - px(style.spacing.horizontal_padding)).max(px(0.)));
+            crate::components::sticky_table_header::StickyTableHeader::prepare(
+                viewport,
+                viewport.center().x - width * 0.5..viewport.center().x + width * 0.5,
+                bottom,
+                header,
+                None,
+                window,
+                cx,
+            )
+        },
+        |_, header, window, cx| {
+            if let Some(mut header) = header {
+                header.paint(window, cx);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 #[cfg(test)]
@@ -927,17 +955,27 @@ mod tests {
 
     use super::{
         Alignment, CELL_PADDING_PX, CELL_WIDTH_PX, PIPE_WIDTH_PX, build_markdown_table_styles,
-        is_separator, parse_cells, parse_separator_alignments, test_table_projection,
+        project_table_rows, test_table_projection,
     };
 
     fn base_style() -> crate::preview::PreviewStyle {
         *crate::preview::preview_style(crate::preview::PreviewStyleId::Base)
     }
 
+    fn project_row(source: &str, format: DocumentFormat) -> super::TableRowProjection {
+        let snapshot = DocumentSnapshot::from_utf8(source.as_bytes().to_vec()).unwrap();
+        let range = snapshot
+            .line_content_range(crate::document::LineIndex(0))
+            .unwrap();
+        project_table_rows(&snapshot, format, 0, std::iter::once(range))
+            .next()
+            .unwrap()
+    }
+
     #[test]
     fn preserves_per_cell_org_alignment() {
         let source = "| apple |       42 |    score |";
-        let cells = parse_cells(source, DocumentFormat::Org);
+        let cells = project_row(source, DocumentFormat::Org).cells;
         assert_eq!(cells[0].text(source), "apple");
         assert_eq!(cells[1].text(source), "42");
         assert_eq!(cells[2].text(source), "score");
@@ -949,7 +987,7 @@ mod tests {
     #[test]
     fn cell_ranges_preserve_unicode_boundaries_without_copying_text() {
         let source = "  | 中文 | e\u{301} | 🦀 |  \n";
-        let cells = parse_cells(source, DocumentFormat::Org);
+        let cells = project_row(source, DocumentFormat::Org).cells;
         assert_eq!(cells[0].text(source), "中文");
         assert_eq!(cells[1].text(source), "e\u{301}");
         assert_eq!(cells[2].text(source), "🦀");
@@ -957,13 +995,19 @@ mod tests {
 
     #[test]
     fn recognizes_standard_separator() {
-        assert!(is_separator("|----------+-----------------------|"));
+        assert!(
+            project_row("|----------+-----------------------|", DocumentFormat::Org).is_separator()
+        );
     }
 
     #[test]
     fn parses_markdown_separator_columns_and_alignment() {
-        let alignments =
-            parse_separator_alignments("| :--- | :---: | ---: |", DocumentFormat::Markdown);
+        let row = project_row("| :--- | :---: | ---: |", DocumentFormat::Markdown);
+        let alignments: Vec<_> = row
+            .columns()
+            .iter()
+            .map(|column| column.alignment)
+            .collect();
         assert_eq!(
             alignments,
             vec![Alignment::Left, Alignment::Center, Alignment::Right]
@@ -973,7 +1017,7 @@ mod tests {
     #[test]
     fn inline_literal_pipes_do_not_split_reading_table_cells() {
         let markdown = "| 表格 | 显示 `|` 和分隔行，后面的内容不能丢失 |";
-        let cells = parse_cells(markdown, DocumentFormat::Markdown);
+        let cells = project_row(markdown, DocumentFormat::Markdown).cells;
         assert_eq!(cells.len(), 2);
         assert_eq!(
             cells[1].text(markdown),
@@ -985,7 +1029,7 @@ mod tests {
         );
 
         let org = "| 表格 | 显示 =|= 和分隔行，后面的内容不能丢失 |";
-        let cells = parse_cells(org, DocumentFormat::Org);
+        let cells = project_row(org, DocumentFormat::Org).cells;
         assert_eq!(cells.len(), 2);
         assert_eq!(cells[1].text(org), "显示 =|= 和分隔行，后面的内容不能丢失");
     }
@@ -1018,9 +1062,20 @@ mod tests {
         let (blocks, _) = parse_markdown(&snapshot);
         let rows = build_markdown_table_styles(&snapshot, &blocks);
 
-        assert!(std::ptr::eq(rows[&0].table(), rows[&1].table()));
-        assert!(std::ptr::eq(rows[&1].table(), rows[&2].table()));
-        assert!(!std::ptr::eq(rows[&2].table(), rows[&4].table()));
+        assert!(std::sync::Arc::ptr_eq(&rows[&0].table, &rows[&1].table));
+        assert!(std::sync::Arc::ptr_eq(&rows[&1].table, &rows[&2].table));
+        assert!(!std::sync::Arc::ptr_eq(&rows[&2].table, &rows[&4].table));
+    }
+
+    #[test]
+    fn equal_columns_do_not_hide_a_row_geometry_change() {
+        let text = b"| A |\n| --- |\n| B |\n| C |";
+        let snapshot = DocumentSnapshot::from_utf8(text.to_vec()).unwrap();
+        let (blocks, _) = parse_markdown(&snapshot);
+        let rows = build_markdown_table_styles(&snapshot, &blocks);
+        assert!(!rows[&0].same_geometry(&rows[&2]));
+        assert!(!rows[&1].same_geometry(&rows[&2]));
+        assert!(rows[&2].same_geometry(&rows[&3]));
     }
 
     #[test]
@@ -1065,7 +1120,7 @@ mod tests {
     fn reading_columns_fill_the_viewport_without_flex_reallocation() {
         let projection = test_table_projection();
         let layout = projection
-            .table()
+            .table
             .resolve_for_viewport(480.0, 1.0, base_style());
 
         assert!(!layout.overflow);
@@ -1088,7 +1143,7 @@ mod tests {
         let (blocks, _) = parse_markdown(&snapshot);
         let rows = build_markdown_table_styles(&snapshot, &blocks);
         let layout = rows[&0]
-            .table()
+            .table
             .resolve_for_viewport(320.0, 1.0, base_style());
 
         assert!(layout.overflow);

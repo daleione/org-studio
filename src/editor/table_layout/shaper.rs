@@ -1,9 +1,6 @@
 //! Shape read-only editor table rows for the minimap and folded previews.
 use crate::editor::org_commands::{TableColumns, TableRowKind};
-use std::{
-    path::Path,
-    sync::{Arc, Mutex},
-};
+use std::{ops::DerefMut, path::Path, sync::Arc};
 
 use gpui::{TextRun, WindowTextSystem, px};
 
@@ -20,7 +17,7 @@ use crate::editor::{
 use crate::{org_semantic::display::OrgDisplayOptions, settings::EditorTableStyle, theme::Theme};
 
 pub(in crate::editor) struct ReadOnlyTableShaper<'a> {
-    pub(in crate::editor) cache: &'a Mutex<TableGeometryCache>,
+    pub(in crate::editor) preferred_widths_em: Option<&'a [f32]>,
     pub(in crate::editor) path: &'a Path,
     pub(in crate::editor) snapshot: &'a DocumentSnapshot,
     pub(in crate::editor) text_system: &'a WindowTextSystem,
@@ -35,10 +32,10 @@ pub(in crate::editor) struct ReadOnlyTableShaper<'a> {
 impl ReadOnlyTableShaper<'_> {
     pub(in crate::editor) fn measure(
         &self,
+        cache: &mut TableGeometryCache,
         line: LineIndex,
         style: &syntax::EditorLineStyle,
     ) -> Option<(Arc<TableColumns>, Arc<TableColumnMetrics>)> {
-        let mut cache = self.cache.lock().expect("table geometry cache poisoned");
         let columns = cache.display_columns(
             self.snapshot,
             line,
@@ -59,13 +56,16 @@ impl ReadOnlyTableShaper<'_> {
 
     pub(in crate::editor) fn shape(
         &self,
+        mut cache: impl DerefMut<Target = TableGeometryCache>,
         wrap_width: impl FnOnce(&TableColumnMetrics) -> Option<gpui::Pixels>,
         line: LineIndex,
         source: &VisibleSourceLine,
         style: &syntax::EditorLineStyle,
         metrics: &mut syntax::BlockMetrics,
     ) -> Option<Arc<TableVisualLayout>> {
-        let (columns, measured) = self.measure(line, style)?;
+        let (columns, measured) = self.measure(&mut cache, line, style)?;
+        // The minimap shares this cache between its layout and raster workers.
+        drop(cache);
         let wrap_width = wrap_width(&measured);
         let ruled = RuledTableRow::for_line(self.style, &columns, source.source_range, line);
         let reveal = presentation::local_reveals(
@@ -122,6 +122,7 @@ impl ReadOnlyTableShaper<'_> {
                 delimiters,
                 ruled,
                 wrap_width,
+                preferred_widths_em: self.preferred_widths_em,
                 resized: self.resized.contains(&columns),
                 display_options: self.display_options,
                 reveal: &reveal,

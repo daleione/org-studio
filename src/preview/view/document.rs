@@ -38,6 +38,26 @@ pub(crate) fn render_reading_document(
     panel_entity: gpui::Entity<ReadingPreviewPanel>,
     options: ReadingRenderOptions,
 ) -> gpui::Stateful<gpui::Div> {
+    let ReadingRenderOptions {
+        minimap_visible,
+        minimap_reveal,
+        pane_width,
+        minimap_width,
+        minimap_resize_preview,
+        minimap_thumb_visibility,
+        generation,
+        opened_at,
+        style,
+        dispatch_action,
+        change_minimap_width,
+    } = options;
+    let (minimap_layout_width, minimap_visual_width) =
+        crate::motion::sliding_panel_widths(minimap_width, minimap_visible, minimap_reveal);
+    let available_width = reading_content_width(pane_width, minimap_layout_width, style);
+    let sticky_header = state
+        .fold_animation
+        .is_none()
+        .then(|| crate::preview::table::sticky_header(&state, available_width, style));
     let ReadingRenderState {
         plot_visible,
         document,
@@ -55,21 +75,6 @@ pub(crate) fn render_reading_document(
         search_current,
         text_selection,
     } = state;
-    let ReadingRenderOptions {
-        minimap_visible,
-        minimap_reveal,
-        pane_width,
-        minimap_width,
-        minimap_resize_preview,
-        minimap_thumb_visibility,
-        generation,
-        opened_at,
-        style,
-        dispatch_action,
-        change_minimap_width,
-    } = options;
-    let (minimap_layout_width, minimap_visual_width) =
-        crate::motion::sliding_panel_widths(minimap_width, minimap_visible, minimap_reveal);
     if minimap_visual_width <= 0.0 {
         minimap_state.clear_plot_demands();
     }
@@ -169,8 +174,6 @@ pub(crate) fn render_reading_document(
                     let fold_animation = fold_animation.clone();
                     let interaction = interaction.clone();
                     list(list_state, move |index, _window, cx| {
-                        let available_width =
-                            { reading_content_width(pane_width, minimap_layout_width, style) };
                         if let Some(animation) = fold_animation.as_ref()
                             && let Some(shell) = animation.segment_at(index)
                         {
@@ -269,7 +272,8 @@ pub(crate) fn render_reading_document(
                     })
                     .flex_1()
                     .w_full()
-                }),
+                })
+                .children(sticky_header),
         )
         .when_some(
             (minimap_visual_width > 0.0)
@@ -441,33 +445,22 @@ fn render_reading_row(
         row_layout.margin_bottom += style.spacing.content_padding_bottom;
     }
     let row_layout = row_layout.scaled(zoom);
-    let content_minimum_height = match &document
+    let kind = &document
         .projection
         .rows
         .get(actual_index)
         .expect("reading row index is in bounds")
-        .kind
-    {
+        .kind;
+    let content_minimum_height = match kind {
         VisualRowKind::Table(table) if table.is_separator() => 2.0,
         VisualRowKind::Code(ReadingCodeRow::End) => 0.0,
         _ => row_layout.min_height,
     };
     let minimum_height = content_minimum_height + row_layout.margin_top + row_layout.margin_bottom;
-    let table_scroll = match &document
-        .projection
-        .rows
-        .get(actual_index)
-        .expect("reading row index is in bounds")
-        .kind
-    {
-        VisualRowKind::Table(table) => table_scroll_handles.get(&table.group_id()),
-        _ => None,
-    };
     let context = ReadingRowContext {
         available_width,
         zoom,
         style,
-        table_scroll,
     };
     let row_bounds = interaction.and_then(|interaction| interaction.row_bounds.clone());
     let content = div()
@@ -494,6 +487,20 @@ fn render_reading_row(
                             actual_index,
                             &plot,
                             context.available_width,
+                            interaction,
+                        )
+                    } else if let VisualRowKind::Table(table) = kind {
+                        let layout = display_map
+                            .reading_table_layout(actual_index, available_width, zoom, style)
+                            .expect("table row has a resolved layout");
+                        render_table_row(
+                            &display_map.runs(actual_index).text,
+                            table,
+                            &layout,
+                            zoom,
+                            actual_index,
+                            table_scroll_handles.get(&table.group_id()),
+                            style,
                             interaction,
                         )
                     } else if document.format == DocumentFormat::Markdown {
@@ -532,7 +539,7 @@ fn render_block(
     row: PreviewRow,
     block: &BlockNode,
     is_folded: bool,
-    context: ReadingRowContext<'_>,
+    context: ReadingRowContext,
     interaction: Option<&ReadingInteraction>,
 ) -> gpui::Div {
     let style = context.style;
@@ -722,30 +729,11 @@ fn render_block(
             .line_height(px(row_layout.line_height))
             .text_color(rgb(palette.link))
             .child(plain(text)),
-        BlockKind::TableRow => display_map.table_projection(display_row).map_or_else(
-            || {
-                reading_fallback(
-                    role_text(text.clone(), FontRole::Reading),
-                    row_layout.font_size,
-                    row_layout.line_height,
-                    style,
-                )
-            },
-            |projection| {
-                let table_layout = display_map
-                    .reading_table_layout(display_row, context.available_width, context.zoom, style)
-                    .expect("table row has a resolved layout");
-                render_table_row(
-                    &text,
-                    projection,
-                    &table_layout,
-                    context.zoom,
-                    display_row,
-                    context.table_scroll,
-                    style,
-                    interaction,
-                )
-            },
+        BlockKind::TableRow => reading_fallback(
+            role_text(text, FontRole::Reading),
+            row_layout.font_size,
+            row_layout.line_height,
+            style,
         ),
         BlockKind::SourceBlock { language } => {
             if let Some(VisualRowKind::Diagram(diagram)) = document
@@ -1005,7 +993,7 @@ pub(super) fn render_diagram(
     display_row: usize,
     language: Option<&str>,
     diagram: &DiagramProjection,
-    context: ReadingRowContext<'_>,
+    context: ReadingRowContext,
     interaction: Option<&ReadingInteraction>,
 ) -> gpui::Div {
     let style = context.style;
@@ -1212,8 +1200,10 @@ fn reading_list_marker(
                 .as_ref()
                 .map_or(0, |display_map| display_map.runs(display_row).text.len());
             let row_text_len = prefix.len() + content_len;
-            let selection =
-                reading_segment_selection(interaction, display_row, row_text_len, 0..prefix.len());
+            let selection = reading_segment_selection(
+                reading_row_selection(interaction, display_row, row_text_len),
+                0..prefix.len(),
+            );
             super::SelectableReadingText::new(
                 ("reading-list-prefix", display_row),
                 role_text(prefix.clone(), FontRole::Reading),
@@ -1367,9 +1357,7 @@ pub(crate) fn reading_inline(
         .map_or(0, |prefix| prefix.len());
     let row_text_len = text_offset + runs.text.len();
     let selection = reading_segment_selection(
-        &interaction,
-        display_row,
-        row_text_len,
+        reading_row_selection(&interaction, display_row, row_text_len),
         text_offset..row_text_len,
     );
     super::SelectableReadingText::new(
@@ -1384,7 +1372,7 @@ pub(crate) fn reading_inline(
     .with_search_ranges(reading_search_ranges(
         &interaction.search_ranges,
         interaction.search_current,
-        runs,
+        &runs.source_segments,
     ))
     .with_row_text_len(row_text_len)
     .with_row_bounds(interaction.row_bounds.clone())
@@ -1408,22 +1396,16 @@ pub(in crate::preview) fn reading_row_selection(
         .then_some((range_start..range_end, include_newline))
 }
 
-fn reading_segment_selection(
-    interaction: &ReadingInteraction,
-    row: usize,
-    row_text_len: usize,
+pub(in crate::preview) fn reading_segment_selection(
+    selection: Option<(std::ops::Range<usize>, bool)>,
     segment: std::ops::Range<usize>,
 ) -> Option<(std::ops::Range<usize>, bool)> {
-    reading_row_selection(interaction, row, row_text_len).and_then(
-        |(selection, include_newline)| {
-            let start = selection.start.max(segment.start);
-            let end = selection.end.min(segment.end);
-            let owns_newline =
-                include_newline && selection.end == row_text_len && segment.end == row_text_len;
-            (start < end || (owns_newline && start == end))
-                .then_some((start - segment.start..end - segment.start, owns_newline))
-        },
-    )
+    let (selection, include_newline) = selection?;
+    let start = selection.start.max(segment.start);
+    let end = selection.end.min(segment.end);
+    let owns_newline = include_newline && selection.end == segment.end;
+    (start < end || (owns_newline && start == end))
+        .then(|| (start - segment.start..end - segment.start, owns_newline))
 }
 
 pub(super) fn selectable_blank_row(
@@ -1485,10 +1467,10 @@ pub(crate) fn reading_fallback(
 pub(in crate::preview) fn reading_search_ranges(
     matches: &[crate::document::ByteRange],
     current: Option<crate::document::ByteRange>,
-    runs: &DisplayRuns,
+    segments: &[(crate::document::ByteRange, std::ops::Range<usize>)],
 ) -> Vec<(std::ops::Range<usize>, bool)> {
     let mut result = Vec::new();
-    for (source, display) in runs.source_segments.iter() {
+    for (source, display) in segments {
         let first = matches.partition_point(|r| r.end <= source.start);
         for range in matches[first..].iter().take_while(|r| r.start < source.end) {
             let start = range.start.0.max(source.start.0) - source.start.0;
@@ -1503,8 +1485,23 @@ pub(in crate::preview) fn reading_search_ranges(
 }
 
 #[cfg(test)]
-mod animation_tests {
+mod tests {
     use super::{FoldDirection, fold_shell_geometry, reading_marker_width};
+
+    #[test]
+    fn segment_selection_handles_disjoint_cells_and_trailing_newlines() {
+        use super::reading_segment_selection;
+        assert_eq!(reading_segment_selection(Some((1..3, false)), 5..8), None);
+        assert_eq!(reading_segment_selection(Some((5..7, false)), 0..3), None);
+        assert_eq!(
+            reading_segment_selection(Some((1..6, false)), 5..8),
+            Some((0..1, false))
+        );
+        assert_eq!(
+            reading_segment_selection(Some((2..5, true)), 5..5),
+            Some((0..0, true))
+        );
+    }
 
     #[test]
     fn shell_height_and_body_offset_share_one_eased_progress() {

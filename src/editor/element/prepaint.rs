@@ -319,6 +319,17 @@ pub(super) fn build_frame(
         }
     }
     PrepaintState {
+        sticky_header: super::table::sticky_header(
+            host,
+            &rows,
+            text_bounds,
+            caret
+                .as_ref()
+                .filter(|_| editor_focused)
+                .map(PaintedCaret::bounds),
+            window,
+            cx,
+        ),
         accessible: window.is_a11y_active().then(|| {
             accessibility::AccessibleFrame::new(
                 snapshot,

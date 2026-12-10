@@ -4,7 +4,7 @@ use super::document::{
 };
 use super::{
     Arc, FontWeight, PreviewSnapshot, ReadingInteraction, ReadingRowContext, div, img, markdown,
-    px, render_code_row, render_table_row, resolve_image_path, rgb,
+    px, render_code_row, resolve_image_path, rgb,
 };
 use crate::components::image_frame::{CONTENT_RADIUS, ImageFrame};
 use crate::preview::CodeRowRole;
@@ -16,7 +16,7 @@ pub(super) fn render_markdown_block(
     display_row: usize,
     block: &markdown::MarkdownBlock,
     is_folded: bool,
-    context: ReadingRowContext<'_>,
+    context: ReadingRowContext,
     interaction: Option<&ReadingInteraction>,
 ) -> gpui::Div {
     use markdown::MarkdownKind;
@@ -171,33 +171,11 @@ pub(super) fn render_markdown_block(
                 )
             }
         },
-        MarkdownKind::TableRow => display_map.table_projection(display_row).map_or_else(
-            || {
-                reading_fallback(
-                    crate::typography::role_text(
-                        text.clone(),
-                        crate::typography::FontRole::Reading,
-                    ),
-                    row_layout.font_size,
-                    row_layout.line_height,
-                    style,
-                )
-            },
-            |projection| {
-                let table_layout = display_map
-                    .reading_table_layout(display_row, context.available_width, context.zoom, style)
-                    .expect("table row has a resolved layout");
-                render_table_row(
-                    &text,
-                    projection,
-                    &table_layout,
-                    context.zoom,
-                    display_row,
-                    context.table_scroll,
-                    style,
-                    interaction,
-                )
-            },
+        MarkdownKind::TableRow => reading_fallback(
+            crate::typography::role_text(text, crate::typography::FontRole::Reading),
+            row_layout.font_size,
+            row_layout.line_height,
+            style,
         ),
         MarkdownKind::HorizontalRule => div()
             .h(px(row_layout.fixed_height.unwrap_or(1.0)))

@@ -620,6 +620,7 @@ fn org_explicit_rules_replace_body_dividers_and_headerless_tables_start_cleanly(
     );
     let snapshot = DocumentSnapshot::from_utf8(b"| A |\n| B |".to_vec()).unwrap();
     let table = table_columns(&snapshot, 1, DocumentFormat::Org).unwrap();
+    assert!(table.header_lines().is_empty());
     assert_eq!(
         table.row_kind(LineIndex(0)),
         TableRowKind::Body {
@@ -630,4 +631,90 @@ fn org_explicit_rules_replace_body_dividers_and_headerless_tables_start_cleanly(
         table.row_kind(LineIndex(1)),
         TableRowKind::Body { follows_body: true }
     );
+}
+
+#[gpui::test]
+fn sticky_table_header_tracks_viewport_and_leaves_with_last_row(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::editor::init);
+    for (path, rule) in [("plants.org", "|---+---|"), ("plants.md", "|---|---|")] {
+        let source = format!(
+            "Notes\n| Tree | Habitat |\n{rule}\n{}\n{}\n{}",
+            "| Oak | Forest |\n".repeat(30),
+            "| Elm | Park |\n".repeat(20),
+            "Paragraph\n".repeat(50)
+        );
+        let session =
+            cx.new(|_| DocumentSession::from_utf8(path.into(), source.into_bytes()).unwrap());
+        let (editor, view) = cx.add_window_view(|_, cx| SemanticEditor::new(session, cx));
+        view.simulate_resize(gpui::size(px(620.), px(400.)));
+        view.run_until_parked();
+        assert!(view.debug_bounds("sticky-table-header").is_none());
+        let header_height = editor.read_with(view, |e, _| {
+            let header = e.hit_rows.iter().find(|r| r.line.0 == 1).unwrap();
+            let separator = e.hit_rows.iter().find(|r| r.line.0 == 2).unwrap();
+            let layout = separator.table_layout.as_ref().unwrap();
+            let mut line_bottom = None;
+            layout.ruled.unwrap().rules(
+                layout,
+                gpui::point(separator.text_origin_x, separator.origin_y),
+                separator.visible_top..separator.visible_bottom,
+                separator.line_height,
+                |bounds, _| {
+                    if bounds.size.width > bounds.size.height {
+                        line_bottom = Some(bounds.bottom());
+                    }
+                },
+            );
+            line_bottom.unwrap() - header.visible_top
+        });
+        let scroll_to = |view: &mut gpui::VisualTestContext, line, offset| {
+            editor.update(view, |e, cx| {
+                e.scroll_y = e.display_map.line_start_y(line) + offset;
+                cx.notify();
+            });
+            view.run_until_parked();
+            view.debug_bounds("sticky-table-header")
+        };
+        let pinned = scroll_to(view, 10, 0.).unwrap();
+        assert_eq!(pinned.size.height, header_height, "{path}");
+        let below = gpui::point(
+            pinned.left() + pinned.size.width * 0.25,
+            pinned.bottom() + px(1.),
+        );
+        let expected_line = editor.read_with(view, |e, _| {
+            e.hit_rows
+                .iter()
+                .find(|r| r.visible_top <= below.y && below.y < r.visible_bottom)
+                .unwrap()
+                .line
+        });
+        view.simulate_click(below, Modifiers::default());
+        editor.read_with(view, |e, cx| {
+            assert_eq!(
+                e.snapshot(cx).line_index_at(e.selection.head()).unwrap(),
+                expected_line
+            );
+        });
+        let leaving = scroll_to(view, 32, 6.).unwrap();
+        assert!(leaving.top() < pinned.top());
+        assert!(scroll_to(view, 33, 0.).is_none());
+        assert!(scroll_to(view, 40, 0.).is_none());
+
+        // Keyboard editing near the top must keep the active cell visible.
+        view.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                e.focus_handle.focus(window, cx);
+                let start = e
+                    .snapshot(cx)
+                    .line_content_range(crate::document::LineIndex(10))
+                    .unwrap()
+                    .start;
+                e.set_selection(crate::document::Selection::caret(start), cx);
+                e.scroll_y = e.display_map.line_start_y(10);
+                cx.notify();
+            });
+        });
+        view.run_until_parked();
+        assert!(view.debug_bounds("sticky-table-header").is_none());
+    }
 }

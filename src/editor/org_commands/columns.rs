@@ -28,6 +28,7 @@ pub(in crate::editor) struct TableColumns {
     pub(in crate::editor) aligned: bool,
     pub(in crate::editor) alignments: Vec<source_table::ColumnAlignment>,
     first_line: LineIndex,
+    header: source_table::TableHeader,
     row_kinds: Box<[TableRowKind]>,
     pub(in crate::editor) structure: TableStructure,
     pub(in crate::editor) expected_columns: usize,
@@ -36,6 +37,10 @@ pub(in crate::editor) struct TableColumns {
 }
 
 impl TableColumns {
+    pub(in crate::editor) fn header_lines(&self) -> std::ops::Range<u64> {
+        self.first_line.0..self.first_line.0 + self.header.pinned_len() as u64
+    }
+
     pub(in crate::editor) fn row_kind(&self, line: LineIndex) -> TableRowKind {
         self.row_kinds[(line.0 - self.first_line.0) as usize]
     }
@@ -83,10 +88,7 @@ pub(in crate::editor) fn table_columns(
     } else {
         true
     };
-    let edges = source_rows
-        .first()
-        .map(|row| source_table::parse_line(row, format))
-        .map(|row| (row.opening_pipe, row.closing_pipe));
+    let mut edges = None;
     for text in &source_rows {
         let parsed = source_table::parse_line(text, format);
         let expected = rows
@@ -96,8 +98,8 @@ pub(in crate::editor) fn table_columns(
         // Tables authored without exterior pipes still have real interior cell boundaries.
         complete = complete
             && if table.is_some() {
-                edges == Some((parsed.opening_pipe, parsed.closing_pipe))
-                    && parsed.cells.len() == expected
+                let boundaries = (parsed.opening_pipe, parsed.closing_pipe);
+                *edges.get_or_insert(boundaries) == boundaries && parsed.cells.len() == expected
             } else {
                 parsed.complete(text, expected)
             };
@@ -147,22 +149,19 @@ pub(in crate::editor) fn table_columns(
     };
     let mut fingerprint = std::hash::DefaultHasher::new();
     source_rows.hash(&mut fingerprint);
-    let header_end = rows
-        .iter()
-        .position(|row| row.separator)
-        .filter(|&index| format == DocumentFormat::Org || index == 1)
-        .unwrap_or(0);
+    let header =
+        source_table::TableHeader::from_separators(format, rows.iter().map(|row| row.separator));
     let row_kinds = rows
         .iter()
         .enumerate()
         .map(|(index, row)| {
             if row.separator {
                 TableRowKind::Separator
-            } else if index < header_end {
+            } else if index < header.rows {
                 TableRowKind::Header
             } else {
                 TableRowKind::Body {
-                    follows_body: index > header_end && !rows[index - 1].separator,
+                    follows_body: index > header.rows && !rows[index - 1].separator,
                 }
             }
         })
@@ -187,6 +186,7 @@ pub(in crate::editor) fn table_columns(
         expected_columns,
         structure,
         first_line: LineIndex(start),
+        header,
         row_kinds,
         source_range,
         source_fingerprint: fingerprint.finish(),

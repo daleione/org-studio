@@ -14,11 +14,10 @@ mod selectable_text;
 pub(in crate::preview) mod styled_text;
 
 #[derive(Clone, Copy)]
-struct ReadingRowContext<'a> {
+struct ReadingRowContext {
     available_width: f32,
     zoom: f32,
     style: PreviewStyle,
-    table_scroll: Option<&'a gpui::ScrollHandle>,
 }
 
 #[derive(Clone)]
@@ -73,8 +72,10 @@ struct ReadingRowHost<'a> {
 }
 
 use code_block::render_code_row;
-pub(in crate::preview) use document::reading_row_selection;
 pub(crate) use document::{ReadingRenderOptions, render_reading_document};
+pub(in crate::preview) use document::{
+    reading_row_selection, reading_search_ranges, reading_segment_selection,
+};
 use markdown_block::render_markdown_block;
 pub(in crate::preview) use selectable_text::{
     ReadingRowBounds, ReadingRowScope, SelectableReadingText,

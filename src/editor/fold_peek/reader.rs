@@ -120,7 +120,7 @@ impl FoldReader {
         window: &'a Window,
     ) -> ReadOnlyTableShaper<'a> {
         ReadOnlyTableShaper {
-            cache: &self.tables,
+            preferred_widths_em: None,
             path: &self.path,
             snapshot: &self.snapshot,
             text_system: window.text_system(),
@@ -162,8 +162,11 @@ impl FoldReader {
         for n in indices {
             if let Some(style) = styles.snapshot.line(n).filter(|s| {
                 s.id == syntax::EditorStyleId::Table && s.source_range.start >= covered_until
-            }) && let Some((columns, metrics)) = shaper.measure(LineIndex(n), style)
-            {
+            }) && let Some((columns, metrics)) = shaper.measure(
+                &mut self.tables.lock().expect("table geometry cache poisoned"),
+                LineIndex(n),
+                style,
+            ) {
                 covered_until = columns.source_range.end;
                 width = width.max(
                     metrics.natural_widths.iter().copied().sum::<Pixels>()
@@ -199,6 +202,7 @@ impl FoldReader {
             .metrics
             .scaled(f32::from(font_size) / crate::typography::ContentFontSize::DEFAULT as f32);
         let table = self.table_shaper(font_size, window).shape(
+            self.tables.lock().expect("table geometry cache poisoned"),
             |measured| {
                 // Keep a few glyphs readable in every column of a very wide table.
                 // The reader's horizontal scroller handles the remaining width.

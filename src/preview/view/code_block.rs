@@ -50,7 +50,7 @@ pub(super) fn render_code_row(
                         super::document::reading_search_ranges(
                             &interaction.search_ranges,
                             interaction.search_current,
-                            &runs,
+                            &runs.source_segments,
                         )
                     } else {
                         Vec::new()

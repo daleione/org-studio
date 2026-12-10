@@ -136,6 +136,7 @@ impl SemanticEditor {
 }
 
 pub struct PrepaintState {
+    sticky_header: Option<crate::components::sticky_table_header::StickyTableHeader>,
     accessible: Option<accessibility::AccessibleFrame>,
     #[cfg(feature = "benchmarks")]
     started_at: Instant,

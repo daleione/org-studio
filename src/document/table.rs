@@ -25,6 +25,34 @@ pub(crate) fn text_width(source: &str, format: DocumentFormat) -> usize {
         + text.bytes().filter(|byte| *byte == b'\t').count() * 4
 }
 
+/// Org permits multiple header rows. Markdown requires the delimiter on row two.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct TableHeader {
+    pub(crate) rows: usize,
+    has_body: bool,
+}
+
+impl TableHeader {
+    pub(crate) fn from_separators(
+        format: DocumentFormat,
+        mut separators: impl Iterator<Item = bool>,
+    ) -> Self {
+        let rows = separators
+            .position(|separator| separator)
+            .filter(|&index| format == DocumentFormat::Org || index == 1)
+            .unwrap_or(0);
+        Self {
+            rows,
+            has_body: rows > 0 && separators.any(|separator| !separator),
+        }
+    }
+
+    /// The pinned copy includes the rule beneath the last header row.
+    pub(crate) fn pinned_len(self) -> usize {
+        if self.has_body { self.rows + 1 } else { 0 }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct SeparatorAlignment {
     pub(crate) left: bool,
@@ -278,6 +306,27 @@ fn org_literal_span_end(source: &str, start: usize, marker: char) -> Option<usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_extent_depends_on_format_and_pinning_requires_a_body() {
+        use DocumentFormat::{Markdown, Org};
+        for (format, separators, rows, pinned) in [
+            (Org, &[false, false, true, false][..], 2, 3),
+            (Markdown, &[false, false, true, false], 0, 0),
+            (Markdown, &[false, true, false], 1, 2),
+            (Org, &[false, true, true], 1, 0),
+            (Markdown, &[false, true], 1, 0),
+            (Org, &[true, false], 0, 0),
+            (Org, &[false, false], 0, 0),
+        ] {
+            let header = TableHeader::from_separators(format, separators.iter().copied());
+            assert_eq!(
+                (header.rows, header.pinned_len()),
+                (rows, pinned),
+                "{format:?} {separators:?}"
+            );
+        }
+    }
 
     #[test]
     fn org_column_width_uses_visible_links_and_respects_literal_text() {

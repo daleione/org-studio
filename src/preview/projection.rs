@@ -1028,9 +1028,7 @@ fn geometry_compatible(old: &VisualRow, new: &VisualRow) -> bool {
                 && old.checkbox.is_some() == new.checkbox.is_some()
                 && old.text_signature == new.text_signature
         }
-        (VisualRowKind::Table(old), VisualRowKind::Table(new)) => {
-            old.table().same_geometry(new.table())
-        }
+        (VisualRowKind::Table(old), VisualRowKind::Table(new)) => old.same_geometry(new),
         (
             VisualRowKind::Image {
                 dimensions: old_dimensions,

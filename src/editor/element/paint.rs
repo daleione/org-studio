@@ -360,6 +360,10 @@ pub(super) fn paint_frame(
         );
     });
 
+    if let Some(header) = &mut state.sticky_header {
+        header.paint(window, cx);
+    }
+
     SemanticEditor::capture_table_resize(host, window, cx);
     let editor = host.read(cx);
     if editor.table_resize_is_hovered() {
