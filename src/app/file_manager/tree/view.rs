@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -10,6 +9,7 @@ use gpui::{
 
 use super::super::DiredDrag;
 use super::{MenuKind, TOOLBAR_COMMANDS, WorkspaceWindow};
+use crate::app::file_status::{FileHint, FileRows};
 use crate::{
     command::{FileTreeCommand, file_tree_command},
     components::{
@@ -24,7 +24,7 @@ use crate::{
 
 struct RowContext {
     active: Option<PathBuf>,
-    dirty: HashMap<PathBuf, bool>,
+    files: FileRows,
     drag_sources: Arc<[Arc<Path>]>,
 }
 
@@ -46,15 +46,7 @@ impl WorkspaceWindow {
                 .document_session()
                 .and_then(|session| session.read(cx).file_path())
                 .map(Path::to_path_buf),
-            dirty: self
-                .buffer_sessions()
-                .filter_map(|session| {
-                    let session = session.read(cx);
-                    session
-                        .file_path()
-                        .map(|path| (path.to_path_buf(), session.is_dirty()))
-                })
-                .collect(),
+            files: self.file_rows(cx),
             drag_sources: if selected_paths
                 .iter()
                 .any(|path| Some(path.as_ref()) == tree.model.root())
@@ -354,7 +346,9 @@ impl WorkspaceWindow {
                         .id(("file-tree-toolbar", index))
                         .debug_selector(move || selector.into())
                         .when(!open, |button| {
-                            button.tooltip(move |_, cx| cx.new(|_| TreeHint(hint.clone())).into())
+                            button.tooltip(move |_, cx| {
+                                cx.new(|_| FileHint(hint.clone().into())).into()
+                            })
                         })
                         .when_some(focus.as_ref(), |button, focus| button.track_focus(focus))
                         .size(ui_px(28.))
@@ -483,12 +477,9 @@ impl WorkspaceWindow {
             .is_some_and(|input| input.read(cx).focus.is_focused(window));
         let focused = window.is_window_active() && input_focused;
         let primary = tree.model.cursor() == Some(entry.id);
-        let active = row_context.active.as_deref() == Some(entry.path.as_ref());
-        let dirty = row_context
-            .dirty
-            .get(entry.path.as_ref())
-            .copied()
-            .unwrap_or(false);
+        let state = row_context.files.entry(entry);
+        let active = state.is_current();
+        let label = state.label(&entry.display_name, self.language);
         let foreground = if selected && focused {
             colors.selected_foreground
         } else {
@@ -515,6 +506,9 @@ impl WorkspaceWindow {
         let row_bounds = tree.row_bounds.clone();
         let mut contents = div()
             .id(("file-tree-row", id.0 as usize))
+            .role(gpui::Role::TreeItem)
+            .aria_label(label.clone())
+            .aria_selected(selected)
             .debug_selector(move || {
                 if primary {
                     "file-tree-current-row".into()
@@ -635,6 +629,7 @@ impl WorkspaceWindow {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .when(active, |caret| caret.child(state.check()))
                     .when(is_directory, |caret| {
                         caret.child(icon(
                             if tree.model.expanded(&entry.path) {
@@ -685,21 +680,14 @@ impl WorkspaceWindow {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis_middle()
-                    .when(active || root, |name| {
-                        name.font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .child(file_name(id, entry.display_name.clone().into())),
+                    .when(root, |name| name.font_weight(FontWeight::SEMIBOLD))
+                    .child(state.filename(
+                        file_name(id, entry.display_name.clone().into(), label),
+                        true,
+                    )),
             )
         };
-        if dirty {
-            contents = contents.child(
-                div()
-                    .ml(ui_px(6.))
-                    .size(ui_px(6.))
-                    .rounded_full()
-                    .bg(rgb(foreground)),
-            );
-        }
+        contents = contents.children(state.badge((selected && focused).then_some(foreground)));
         contents = contents.child(
             canvas(
                 move |bounds, _, _| {
@@ -863,29 +851,15 @@ impl gpui::Render for DragLabel {
     }
 }
 
-struct TreeHint(String);
-impl gpui::Render for TreeHint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .debug_selector(|| "file-tree-hint".into())
-            .max_w(ui_px(360.))
-            .px(ui_px(10.))
-            .py(ui_px(6.))
-            .rounded_md()
-            .shadow_md()
-            .bg(rgb(current_theme().elevated))
-            .text_color(rgb(current_theme().foreground))
-            .font_family(crate::typography::ui_family("system-ui").to_owned())
-            .text_size(ui_px(12.))
-            .child_text(self.0.clone())
-    }
-}
-
-/// The tooltip callback runs after layout, so only ellipsized names need a hint.
-fn file_name(id: EntryId, name: gpui::SharedString) -> gpui::InteractiveText {
+fn file_name(
+    id: EntryId,
+    name: gpui::SharedString,
+    label: gpui::SharedString,
+) -> gpui::InteractiveText {
     let text = gpui::StyledText::new(name.clone());
     let layout = text.layout().clone();
     gpui::InteractiveText::new(("file-tree-name", id.0 as usize), text).tooltip(move |_, _, cx| {
-        (layout.text() != name.as_ref()).then(|| cx.new(|_| TreeHint(name.to_string())).into())
+        (label != name || layout.text() != name.as_ref())
+            .then(|| cx.new(|_| FileHint(label.clone())).into())
     })
 }

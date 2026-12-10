@@ -1,5 +1,6 @@
 mod directory;
 mod entry;
+pub(crate) mod git;
 mod operation;
 mod scan;
 mod session;
@@ -8,8 +9,9 @@ mod tree;
 
 pub(crate) use operation::rename_exclusive;
 
+pub use crate::document::FileResourceId;
 pub use directory::{DirectoryRequest, DirectorySnapshot, DirectoryStore};
-pub use entry::{EntryId, EntryKind, EntryMetadata, FileEntry, FileResourceId, Mark};
+pub use entry::{EntryId, EntryKind, EntryMetadata, FileEntry, Mark};
 pub use operation::{
     ConflictPolicy, OperationFailure, OperationPlan, OperationReport, execute_operation,
 };

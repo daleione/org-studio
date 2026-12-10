@@ -748,16 +748,7 @@ impl WorkspaceWindow {
         let id = item.id;
         let selector = format!("file-overview-card-{index}");
         let name = item.name.clone();
-        let tooltip: SharedString = format!(
-            "{}\n{}",
-            name,
-            if item.path.is_empty() {
-                self.buffer_text("草稿", "Draft")
-            } else {
-                &item.path
-            }
-        )
-        .into();
+        let marks = &item.marks;
         let path = distinguishing_path(item, items, self.buffer_text("草稿", "Draft"));
         let status = if item.conflict {
             self.buffer_text("磁盘冲突", "Disk conflict")
@@ -765,8 +756,6 @@ impl WorkspaceWindow {
             self.buffer_text("文件已移除", "File missing")
         } else if item.saving {
             self.buffer_text("正在保存", "Saving")
-        } else if item.dirty {
-            self.buffer_text("未保存", "Unsaved")
         } else if item.read_only {
             self.buffer_text("只读", "Read only")
         } else {
@@ -796,21 +785,21 @@ impl WorkspaceWindow {
                 .size_full()
                 .into_any_element(),
         };
-        let a11y = format!(
-            "{} · {}{}{}",
-            name,
-            path,
-            if item.current {
-                self.buffer_text(" · 当前", " · Current")
-            } else {
-                ""
-            },
-            if status.is_empty() {
-                String::new()
-            } else {
-                format!(" · {status}")
-            }
-        );
+        let label = marks.label(&name, self.language);
+        let tooltip: SharedString = [
+            label.as_ref(),
+            &item
+                .path
+                .as_deref()
+                .map(std::path::Path::to_string_lossy)
+                .unwrap_or_else(|| path.as_str().into()),
+            status,
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+        .into();
         let accessible_entity = entity.clone();
         let close_entity = entity.clone();
         let accessible_close_entity = entity.clone();
@@ -819,7 +808,7 @@ impl WorkspaceWindow {
             .group("file-overview-card")
             .debug_selector(move || selector.clone())
             .role(Role::ListBoxOption)
-            .aria_label(a11y)
+            .aria_label(tooltip.clone())
             .aria_selected(selected)
             .when(selected, |view| view.aria_active_descendant())
             .when(self.buffers.inline_close_target() != Some(id), |card| {
@@ -874,27 +863,17 @@ impl WorkspaceWindow {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(ui_px(14.))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child_text(name),
-                            )
-                            .when(item.current, |view| {
-                                view.child(
-                                    div()
-                                        .px(px(6.))
-                                        .py(px(1.))
-                                        .rounded(px(4.))
-                                        .text_size(ui_px(10.))
-                                        .text_color(rgb(theme.accent))
-                                        .bg(rgb(theme.accent_bg))
-                                        .child_text(self.buffer_text("当前", "Current")),
-                                )
-                            }),
+                            .child(marks.check())
+                            .child(div().flex_1().min_w_0().text_size(ui_px(14.)).child(
+                                marks.filename(
+                                    crate::typography::role_text(
+                                        name,
+                                        crate::typography::FontRole::Ui,
+                                    ),
+                                    false,
+                                ),
+                            ))
+                            .children(marks.badge(None)),
                     )
                     .child(
                         div()
@@ -1070,12 +1049,10 @@ fn summary_preview(snapshot: &dyn TextSnapshot) -> gpui::Div {
 }
 
 fn distinguishing_path(item: &Item, items: &[Item], draft: &str) -> String {
-    if item.path.is_empty() {
+    let Some(path) = &item.path else {
         return draft.to_owned();
-    }
-    let parent = std::path::Path::new(&item.path)
-        .parent()
-        .unwrap_or(std::path::Path::new(""));
+    };
+    let parent = path.parent().unwrap_or(std::path::Path::new(""));
     let parts = parent
         .components()
         .map(|p| p.as_os_str().to_string_lossy().into_owned())
@@ -1085,8 +1062,10 @@ fn distinguishing_path(item: &Item, items: &[Item], draft: &str) -> String {
         if !items.iter().any(|other| {
             other.id != item.id
                 && other.name == item.name
-                && std::path::Path::new(&other.path)
-                    .parent()
+                && other
+                    .path
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
                     .is_some_and(|p| p.to_string_lossy().ends_with(&suffix))
         }) {
             return suffix;

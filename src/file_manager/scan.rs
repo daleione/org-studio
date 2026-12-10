@@ -1,14 +1,11 @@
 use std::{
-    collections::hash_map::DefaultHasher,
     ffi::OsString,
-    fs,
-    hash::{Hash, Hasher},
-    io,
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use super::{EntryId, EntryKind, EntryMetadata, FileEntry, FileResourceId};
+use super::{EntryId, EntryKind, EntryMetadata, FileEntry};
 use crate::navigation::CancellationToken;
 
 pub struct ScanResult {
@@ -52,14 +49,19 @@ pub fn scan_directory_cancellable(
         let file_type = metadata.as_ref().map(|metadata| metadata.file_type());
         let kind = classify(&path, file_type);
         let hidden = os_name.to_string_lossy().starts_with('.');
-        let symlink_target = if matches!(kind, EntryKind::Symlink) {
-            fs::read_link(&path).ok()
+        let (symlink_target, symlink_resource, target_type) = if kind == EntryKind::Symlink {
+            let target = fs::metadata(&path).ok();
+            (
+                fs::read_link(&path).ok(),
+                target.as_ref().map(super::FileResourceId::from_metadata),
+                target.as_ref().map(fs::Metadata::file_type),
+            )
         } else {
-            None
+            (None, None, file_type)
         };
         entries.push(FileEntry {
             id: EntryId::for_path(&path),
-            resource_id: resource_id(metadata.as_ref()),
+            resource_id: metadata.as_ref().map(super::FileResourceId::from_metadata),
             path: Arc::from(path),
             display_name: Arc::from(os_name.to_string_lossy().as_ref()),
             os_name: Arc::new(os_name),
@@ -71,6 +73,8 @@ pub fn scan_directory_cancellable(
                     .map(|value| value.len()),
                 modified: metadata.as_ref().and_then(|value| value.modified().ok()),
                 hidden,
+                target_type,
+                symlink_resource,
                 symlink_target,
             },
         });
@@ -86,12 +90,7 @@ pub(super) fn parent_entry(parent: &Path) -> FileEntry {
         os_name: Arc::new(OsString::from("..")),
         display_name: Arc::from(".."),
         kind: EntryKind::Parent,
-        metadata: EntryMetadata {
-            byte_len: None,
-            modified: None,
-            hidden: false,
-            symlink_target: None,
-        },
+        metadata: EntryMetadata::default(),
     }
 }
 
@@ -135,18 +134,6 @@ fn classify(path: &Path, file_type: Option<fs::FileType>) -> EntryKind {
             _ => EntryKind::RegularFile,
         },
     }
-}
-
-fn resource_id(metadata: Option<&fs::Metadata>) -> Option<FileResourceId> {
-    #[cfg(unix)]
-    if let Some(metadata) = metadata {
-        let mut hasher = DefaultHasher::new();
-        use std::os::unix::fs::MetadataExt;
-        metadata.dev().hash(&mut hasher);
-        metadata.ino().hash(&mut hasher);
-        return Some(FileResourceId(hasher.finish()));
-    }
-    None
 }
 
 #[cfg(test)]

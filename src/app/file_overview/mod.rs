@@ -214,10 +214,9 @@ struct Item {
     id: DocumentId,
     session: Entity<DocumentSession>,
     name: String,
-    path: String,
+    path: Option<std::path::PathBuf>,
     revision: Revision,
-    current: bool,
-    dirty: bool,
+    marks: super::file_status::FileStatus,
     read_only: bool,
     conflict: bool,
     missing: bool,
@@ -416,7 +415,6 @@ impl WorkspaceWindow {
     }
 
     fn overview_items(&self, cx: &App) -> Vec<Item> {
-        let active = self.document_session().map(|s| s.read(cx).id());
         let mut sessions: HashMap<_, _> = self
             .buffer_sessions()
             .map(|session| (session.read(cx).id(), session))
@@ -436,18 +434,20 @@ impl WorkspaceWindow {
                     return None;
                 }
                 let name = doc.display_name();
-                let path = doc
-                    .file_path()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                query.score(&name, &path)?;
+                let path = doc.file_path();
+                query.score(
+                    &name,
+                    &path
+                        .map(std::path::Path::to_string_lossy)
+                        .unwrap_or_default(),
+                )?;
+                let path = path.map(std::path::Path::to_owned);
                 Some(Item {
                     id,
                     name,
                     path,
                     revision: doc.revision(),
-                    current: active == Some(doc.id()),
-                    dirty: doc.is_dirty(),
+                    marks: self.open_document_status(&session, cx),
                     read_only: doc.is_read_only(),
                     conflict: matches!(
                         doc.sync_state(),
@@ -663,6 +663,7 @@ impl WorkspaceWindow {
             preparation: None,
             notice: None,
         });
+        self.sync_file_directory_watches(cx);
         cx.notify();
     }
 
@@ -673,6 +674,7 @@ impl WorkspaceWindow {
         let Some(state) = self.file_overview.session.take() else {
             return;
         };
+        self.sync_file_directory_watches(cx);
         if state.phase != Phase::Handoff && state.contains_focus(window, cx) {
             // External lifecycle actions may have replaced the origin. Restore
             // its focus only when that exact session is still displayed.

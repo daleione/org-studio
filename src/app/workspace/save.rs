@@ -124,6 +124,7 @@ impl WorkspaceWindow {
                     Ok(()) => {
                         this.recent_documents.retain(|d| d.path != source);
                         crate::recent_documents::record_success(&mut this.recent_documents, target);
+                        this.sync_file_directory_watches(cx);
                         this.invalidate_file_overview_frames(cx);
                         if this.document_session() == Some(&document) {
                             this.sync_document_watch(cx);
@@ -393,6 +394,7 @@ impl WorkspaceWindow {
                             return;
                         }
                         crate::recent_documents::record_success(&mut this.recent_documents, path);
+                        this.sync_file_directory_watches(cx);
                         if this
                             .document_session()
                             .is_some_and(|s| s.entity_id() == session.entity_id())

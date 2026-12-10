@@ -451,3 +451,99 @@ fn pasted_symlink_parent_opens_file_from_the_resolved_directory(cx: &mut TestApp
         )
     });
 }
+
+#[gpui::test]
+fn moving_the_location_selection_keeps_the_current_and_background_files_marked(
+    cx: &mut TestAppContext,
+) {
+    let (temp, w, cx) = saved_workspace(cx);
+    let first = temp.path().join("Journal.org");
+    let second = temp.path().join("Outline.md");
+    std::fs::write(&second, "# Outline").unwrap();
+    let repo = git2::Repository::init(temp.path()).unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("Outline.md")).unwrap();
+    index.write().unwrap();
+    w.update(cx, |w, cx| w.open(second.clone(), cx));
+    cx.run_until_parked();
+    click_title(cx);
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    w.read_with(cx, |w, cx| {
+        let location = w.document_location.as_ref().unwrap();
+        assert_ne!(location.candidates[location.selected].path.as_ref(), second);
+        let states = w.file_rows(cx);
+        let background = states.status(&first, None);
+        assert!(background.is_open() && !background.is_current());
+        assert!(background.badge(None).is_none());
+        assert!(
+            background
+                .label("Journal.org", w.language)
+                .contains(w.language.text("files.git.untracked"))
+        );
+        let current = states.status(&second, None);
+        assert!(current.is_open() && current.is_current());
+        assert!(current.badge(None).is_some());
+        assert_eq!(
+            w.git_change(&second).unwrap().kind,
+            crate::file_manager::git::Change::Added
+        );
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn directory_alias_keeps_current_dirty_and_background_file_marks(cx: &mut TestAppContext) {
+    use crate::document::{
+        ByteRange, DocumentCommand, EditOrigin, EditTransaction, Selection, TextEdit,
+    };
+    let (temp, w, cx) = saved_workspace(cx);
+    let other = temp.path().join("Notes.md");
+    std::fs::write(&other, "# Notes").unwrap();
+    w.update(cx, |w, cx| w.open(other, cx));
+    cx.run_until_parked();
+    let document = w.read_with(cx, |w, _| w.document_session().unwrap().clone());
+    document.update(cx, |doc, cx| {
+        doc.edit(
+            DocumentCommand::new(
+                EditTransaction::new(
+                    doc.revision(),
+                    vec![TextEdit::new(ByteRange::new(0, 0), "Edit")],
+                ),
+                Selection::default(),
+                Selection::default(),
+                EditOrigin::Other,
+            ),
+            cx,
+        )
+        .unwrap();
+    });
+    let outside = tempfile::tempdir().unwrap();
+    let alias = outside.path().join("linked");
+    std::os::unix::fs::symlink(temp.path(), &alias).unwrap();
+    std::os::unix::fs::symlink("Notes.md", temp.path().join("Shortcut.md")).unwrap();
+    click_title(cx);
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input(&format!("{}/", alias.display()));
+    cx.run_until_parked();
+    w.read_with(cx, |w, cx| {
+        let location = w.document_location.as_ref().unwrap();
+        assert_eq!(location.directory, alias);
+        let rows = w.file_rows(cx);
+        let status = |name: &str| {
+            let entry = location
+                .candidates
+                .iter()
+                .find(|e| e.path.as_ref() == alias.join(name))
+                .unwrap();
+            rows.entry(entry)
+        };
+        let current = status("Notes.md");
+        assert!(current.is_open() && current.is_current() && current.is_dirty());
+        let link = status("Shortcut.md");
+        assert!(link.is_open() && link.is_current() && link.is_dirty());
+        let background = status("Journal.org");
+        assert!(background.is_open() && !background.is_current() && !background.is_dirty());
+        assert!(!status("diagram.pdf").is_open());
+    });
+}

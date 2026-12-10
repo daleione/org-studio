@@ -61,9 +61,6 @@ pub(crate) struct BufferHost {
     pub(crate) watch_task: Option<Task<()>>,
     watch_paths: Vec<PathBuf>,
     pub(crate) draft_serial: u64,
-    file_candidates: Vec<picker::Candidate>,
-    file_task: Option<Task<()>>,
-    file_request: u64,
     cycle: Vec<DocumentId>,
 }
 
@@ -81,6 +78,9 @@ pub(crate) enum PickerIntent {
 }
 
 pub(crate) struct Picker {
+    file_candidates: Vec<Arc<crate::file_manager::FileEntry>>,
+    filter_task: Option<Task<()>>,
+    directory: Option<PathBuf>,
     intent: PickerIntent,
     input: Entity<crate::app::native_input::NativeInput>,
     _subscription: Subscription,
@@ -344,8 +344,8 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     }
     #[cfg(unix)]
     if let (Ok(a), Ok(b)) = (std::fs::metadata(a), std::fs::metadata(b)) {
-        use std::os::unix::fs::MetadataExt;
-        return a.dev() == b.dev() && a.ino() == b.ino();
+        use crate::document::FileResourceId;
+        return FileResourceId::from_metadata(&a) == FileResourceId::from_metadata(&b);
     }
     false
 }

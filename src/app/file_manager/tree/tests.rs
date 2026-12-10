@@ -175,7 +175,9 @@ fn file_tree_syncs_opened_documents_and_preserves_manual_roots(cx: &mut gpui::Te
 }
 
 #[gpui::test]
-fn name_hints_follow_truncation_when_the_sidebar_is_resized(cx: &mut gpui::TestAppContext) {
+fn name_hints_describe_open_files_and_follow_truncation_when_resized(
+    cx: &mut gpui::TestAppContext,
+) {
     let (directory, workspace, cx) = fixture(cx);
     let long_name = "a-somewhat-long-document-name.org";
     std::fs::write(directory.path().join(long_name), "* Heading\n").unwrap();
@@ -183,8 +185,8 @@ fn name_hints_follow_truncation_when_the_sidebar_is_resized(cx: &mut gpui::TestA
         workspace.request_file_directory(directory.path().to_path_buf(), true, cx)
     });
     cx.run_until_parked();
-    for (name, width, truncated) in [
-        ("notes.org", 200, false),
+    for (name, width, has_hint) in [
+        ("notes.org", 200, true),
         (long_name, 200, true),
         (long_name, 420, false),
     ] {
@@ -206,7 +208,7 @@ fn name_hints_follow_truncation_when_the_sidebar_is_resized(cx: &mut gpui::TestA
         cx.run_until_parked();
         assert_eq!(
             cx.debug_bounds("file-tree-hint").is_some(),
-            truncated,
+            has_hint,
             "{name}, width {width}"
         );
     }

@@ -51,8 +51,8 @@ fn quick_open_combines_recents_deduplicates_and_does_not_create_on_miss(cx: &mut
         w.open_buffer_picker(PickerIntent::Switch, cx);
         let items = w.buffer_candidates(cx);
         assert_eq!(items.len(), 2);
-        assert!(items[0].id.is_some());
-        assert!(items[1].id.is_none());
+        assert!(items[0].document_id().is_some());
+        assert!(items[1].document_id().is_none());
         query(w, "rsch", cx);
         assert_eq!(w.buffer_candidates(cx)[0].name, "research.md");
         query(w, "navigation", cx);
@@ -109,8 +109,8 @@ fn quick_open_heading_keyboard_cancel_and_number_pick(cx: &mut TestAppContext) {
         w.update(view, |w, cx| {
             let items = w.buffer_candidates(cx);
             assert_eq!(items.len(), 3, "literal code must not contribute headings");
-            assert_eq!(items[1].path, "Notebook");
-            assert_eq!(items[2].heading.as_ref().unwrap().line, 7);
+            assert!(matches!(&items[1].target, picker::PickerTarget::Heading { breadcrumb, .. } if breadcrumb == "Notebook"));
+            assert!(matches!(&items[2].target, picker::PickerTarget::Heading { entry, .. } if entry.line == 7));
         });
         view.simulate_keystrokes("down escape");
         view.run_until_parked();
@@ -419,9 +419,9 @@ fn quick_open_reselects_current_file_aligns_input_and_accepts_control_zero(
         };
         let items = w.buffer_candidates(cx);
         assert_eq!(p.selected, 0);
-        assert_eq!(items[p.selected].id, Some(current));
+        assert_eq!(items[p.selected].document_id(), Some(current));
         assert_eq!(w.buffers.scroll.offset().y, gpui::px(0.));
-        items[9].id.unwrap()
+        items[9].document_id().unwrap()
     });
     let row = view.debug_bounds("quick-open-row-0").unwrap();
     let shell = view.debug_bounds("floating-status-line").unwrap();
@@ -473,7 +473,7 @@ fn quick_open_command_shortcuts_override_editor_modes_only_while_open(cx: &mut T
     for (key, index) in [("cmd-2", 1), ("cmd-3", 2), ("cmd-0", 9)] {
         let target = w.update(view, |w, cx| {
             w.open_buffer_picker(PickerIntent::Switch, cx);
-            w.buffer_candidates(cx)[index].id.unwrap()
+            w.buffer_candidates(cx)[index].document_id().unwrap()
         });
         view.run_until_parked();
         view.simulate_keystrokes(key);

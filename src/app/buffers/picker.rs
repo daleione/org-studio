@@ -1,16 +1,44 @@
 use super::*;
-use crate::app::name_match::NameQuery;
 use crate::app::native_input::{InputConfig, InputEvent, NativeInput};
+use crate::{
+    app::{file_status::FileStatus, name_match::NameQuery},
+    file_manager::FileEntry,
+};
 use gpui::{AppContext, Window};
 
-#[derive(Clone)]
-pub(crate) struct Candidate {
-    pub heading: Option<crate::document::OutlineEntry>,
-    pub id: Option<DocumentId>,
+pub(super) struct Candidate {
     pub name: String,
-    pub path: String,
-    pub dirty: bool,
-    pub current: bool,
+    pub status: FileStatus,
+    pub target: PickerTarget,
+}
+
+pub(super) enum PickerTarget {
+    Document {
+        id: DocumentId,
+        path: Option<PathBuf>,
+    },
+    File(PathBuf),
+    Heading {
+        entry: crate::document::OutlineEntry,
+        breadcrumb: String,
+    },
+}
+
+impl Candidate {
+    pub(super) fn path(&self) -> Option<&Path> {
+        match &self.target {
+            PickerTarget::Document { path, .. } => path.as_deref(),
+            PickerTarget::File(path) => Some(path),
+            PickerTarget::Heading { .. } => None,
+        }
+    }
+
+    pub(super) fn document_id(&self) -> Option<DocumentId> {
+        match self.target {
+            PickerTarget::Document { id, .. } => Some(id),
+            _ => None,
+        }
+    }
 }
 
 fn shortcut_number(key: &str) -> Option<usize> {
@@ -21,6 +49,32 @@ fn shortcut_number(key: &str) -> Option<usize> {
 }
 
 impl WorkspaceWindow {
+    pub(in crate::app) fn extend_picker_git_directories(
+        &self,
+        dirs: &mut std::collections::HashSet<PathBuf>,
+        cx: &App,
+    ) {
+        let intent = match &self.buffers.panel {
+            Some(Panel::Picker(p)) => Some(p.intent),
+            _ => None,
+        };
+        if matches!(intent, Some(PickerIntent::Close | PickerIntent::Switch))
+            || self.file_overview_is_open()
+        {
+            dirs.extend(
+                self.buffer_sessions()
+                    .filter_map(|s| s.read(cx).file_path()?.parent().map(Path::to_owned)),
+            );
+        }
+        if intent == Some(PickerIntent::Switch) {
+            dirs.extend(
+                self.recent_documents
+                    .iter()
+                    .filter_map(|r| r.path.parent().map(Path::to_owned)),
+            );
+        }
+    }
+
     /// Consume picker shortcuts before global editor actions such as Cmd-1/2/3.
     pub fn intercept_quick_open_shortcuts(
         event: &gpui::KeystrokeEvent,
@@ -126,6 +180,9 @@ impl WorkspaceWindow {
             intent,
             input,
             _subscription: subscription,
+            directory: None,
+            file_candidates: Vec::new(),
+            filter_task: None,
             selected: 0,
             pending_confirm: false,
             message: None,
@@ -143,42 +200,50 @@ impl WorkspaceWindow {
                 .map(PathBuf::from)
                 .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
                 .unwrap_or_default();
-            if let Some(Panel::Picker(p)) = &self.buffers.panel {
-                p.input
-                    .update(cx, |i, cx| i.sync(&format!("{}/", directory.display()), cx));
-            }
-            self.refresh_file_candidates(cx);
+            self.enter_picker_directory(directory, cx);
+        } else {
+            self.sync_file_directory_watches(cx);
         }
         cx.notify();
     }
 
-    pub(crate) fn buffer_candidates(&self, cx: &App) -> Vec<Candidate> {
+    pub(super) fn buffer_candidates(&self, cx: &App) -> Vec<Candidate> {
         let Some(Panel::Picker(p)) = &self.buffers.panel else {
             return Vec::new();
         };
         let query = &p.input.read(cx).text;
         if p.intent == PickerIntent::File {
-            return self.buffers.file_candidates.clone();
+            let files = self.file_rows(cx);
+            return p
+                .file_candidates
+                .iter()
+                .map(|entry| Candidate {
+                    name: if entry.metadata.target_type.is_some_and(|t| t.is_dir()) {
+                        format!("{}/", entry.display_name)
+                    } else {
+                        entry.display_name.to_string()
+                    },
+                    status: files.entry(entry),
+                    target: PickerTarget::File(entry.path.to_path_buf()),
+                })
+                .collect();
         }
         if p.intent == PickerIntent::Switch
             && let Some(query) = query.trim_start().strip_prefix('@')
         {
             return self.heading_candidates(query, cx);
         }
-        let active = self.document_session().map(|s| s.read(cx).id());
         let mut items = self
             .buffer_sessions()
-            .map(|s| {
-                let s = s.read(cx);
+            .map(|session| {
+                let s = session.read(cx);
                 Candidate {
-                    heading: None,
-                    id: Some(s.id()),
                     name: s.display_name(),
-                    path: s
-                        .file_path()
-                        .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
-                    dirty: s.is_dirty(),
-                    current: active == Some(s.id()),
+                    status: self.open_document_status(&session, cx),
+                    target: PickerTarget::Document {
+                        id: s.id(),
+                        path: s.file_path().map(Path::to_owned),
+                    },
                 }
             })
             .collect::<Vec<_>>();
@@ -188,34 +253,37 @@ impl WorkspaceWindow {
                     .iter()
                     .filter(|r| self.buffer_for_path(&r.path, cx).is_none())
                     .map(|r| Candidate {
-                        heading: None,
-                        id: None,
                         name: r
                             .path
                             .file_name()
                             .unwrap_or_default()
                             .to_string_lossy()
                             .into_owned(),
-                        path: r.path.to_string_lossy().into_owned(),
-                        dirty: false,
-                        current: false,
+                        status: FileStatus::from_git(self.git_change(&r.path)),
+                        target: PickerTarget::File(r.path.clone()),
                     }),
             );
         }
         let query = NameQuery::new(query.trim());
         let mut scored = items
             .into_iter()
-            .filter_map(|c| query.score(&c.name, &c.path).map(|score| (score, c)))
+            .filter_map(|c| {
+                query
+                    .score(
+                        &c.name,
+                        &c.path().map(Path::to_string_lossy).unwrap_or_default(),
+                    )
+                    .map(|score| (score, c))
+            })
             .collect::<Vec<_>>();
         scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         scored.into_iter().map(|(_, c)| c).collect()
     }
 
     fn heading_candidates(&self, query: &str, cx: &App) -> Vec<Candidate> {
-        let Some(session) = self.document_session() else {
+        if self.document_session().is_none() {
             return Vec::new();
-        };
-        let id = session.read(cx).id();
+        }
         let pane = self.document_workspace.active_pane;
         let entries = match self.document_workspace.active_surface() {
             crate::app::PaneSurface::Editor => self
@@ -250,12 +318,12 @@ impl WorkspaceWindow {
                 matches.push((
                     score,
                     Candidate {
-                        heading: Some(heading),
-                        id: Some(id),
                         name,
-                        path,
-                        dirty: false,
-                        current: false,
+                        status: FileStatus::default(),
+                        target: PickerTarget::Heading {
+                            entry: heading,
+                            breadcrumb: path,
+                        },
                     },
                 ));
             }
@@ -282,38 +350,40 @@ impl WorkspaceWindow {
             return;
         };
         let intent = p.intent;
-        if intent == PickerIntent::File && self.buffers.file_task.is_some() {
+        if p.filter_task.is_some()
+            || p.directory
+                .as_ref()
+                .is_some_and(|dir| self.file_manager.directories().is_loading(dir))
+        {
             return;
         }
         let mut value = p.input.read(cx).text.trim().to_owned();
         if intent != PickerIntent::New
             && let Some(c) = candidates.get(p.selected)
         {
-            if let Some(heading) = &c.heading {
-                let target = self
-                    .document_session()
-                    .and_then(|session| session.read(cx).map_range_to_current(heading.source).ok());
-                if let Some(target) = target {
-                    self.dismiss_buffer_panel(cx);
-                    self.navigate_to_source(target.range.start, cx);
+            match &c.target {
+                PickerTarget::Heading { entry, .. } => {
+                    let target = self
+                        .document_session()
+                        .and_then(|s| s.read(cx).map_range_to_current(entry.source).ok());
+                    if let Some(target) = target {
+                        self.dismiss_buffer_panel(cx);
+                        self.navigate_to_source(target.range.start, cx);
+                    }
                 }
-                return;
-            }
-            if let Some(id) = c.id {
-                if intent == PickerIntent::Close {
-                    self.request_close_buffer(id, cx);
-                } else {
-                    self.activate_buffer(id, cx);
+                PickerTarget::Document { id, .. } => {
+                    if intent == PickerIntent::Close {
+                        self.request_close_buffer(*id, cx);
+                    } else {
+                        self.activate_buffer(*id, cx);
+                    }
                 }
-            } else {
-                let path = PathBuf::from(&c.path);
-                if path.is_dir() {
-                    p.input
-                        .update(cx, |i, cx| i.sync(&format!("{}/", path.display()), cx));
-                    self.refresh_file_candidates(cx);
-                } else {
+                PickerTarget::File(path) if path.is_dir() => {
+                    self.enter_picker_directory(path.clone(), cx)
+                }
+                PickerTarget::File(path) => {
                     self.dismiss_buffer_panel(cx);
-                    self.open(path, cx);
+                    self.open(path.clone(), cx);
                 }
             }
             return;
@@ -324,7 +394,7 @@ impl WorkspaceWindow {
             return;
         }
         if intent == PickerIntent::File {
-            let path = expand_path(&value);
+            let path = p.resolve_file_input(&value);
             if path.is_file() {
                 self.dismiss_buffer_panel(cx);
                 self.open(path, cx);
@@ -358,7 +428,7 @@ impl WorkspaceWindow {
         }
         self.create_buffer(
             value.clone(),
-            (intent == PickerIntent::File).then(|| expand_path(&value)),
+            (intent == PickerIntent::File).then(|| p.resolve_file_input(&value)),
             cx,
         );
     }
@@ -369,9 +439,6 @@ impl WorkspaceWindow {
         if self.buffers.review().is_some_and(|r| r.inline && r.running) {
             return;
         }
-        self.buffers.file_task = None;
-        self.buffers.file_request = self.buffers.file_request.wrapping_add(1);
-        self.buffers.file_candidates.clear();
         if let Some(panel) = self.buffers.panel.take() {
             self.buffers.outgoing = match panel {
                 Panel::Review(review) if !review.inline => {
@@ -382,6 +449,7 @@ impl WorkspaceWindow {
                 Panel::Review(_) => None,
             };
             self.buffers.focus_pending = false;
+            self.sync_file_directory_watches(cx);
             cx.notify();
         }
     }
@@ -499,6 +567,23 @@ impl WorkspaceWindow {
         })
     }
 
+    pub(in crate::app) fn file_picker_directory(&self) -> Option<&Path> {
+        let Panel::Picker(p) = self.buffers.panel.as_ref()? else {
+            return None;
+        };
+        p.directory.as_deref()
+    }
+
+    fn enter_picker_directory(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
+        let Some(Panel::Picker(p)) = &self.buffers.panel else {
+            return;
+        };
+        p.input.update(cx, |input, cx| {
+            input.sync(&format!("{}/", directory.display()), cx)
+        });
+        self.load_picker_directory(directory, cx);
+    }
+
     fn refresh_file_candidates(&mut self, cx: &mut Context<Self>) {
         let Some(Panel::Picker(p)) = &self.buffers.panel else {
             return;
@@ -506,98 +591,219 @@ impl WorkspaceWindow {
         if p.intent != PickerIntent::File {
             return;
         }
-        let value = p.input.read(cx).text.clone();
-        let path = expand_path(&value);
-        let directory = if value.ends_with('/') {
-            path.clone()
-        } else {
-            path.parent().map(PathBuf::from).unwrap_or_default()
+        let value = &p.input.read(cx).text;
+        let mut directory = p.resolve_file_input(value);
+        if !value.ends_with('/') {
+            directory.pop();
+        }
+        self.load_picker_directory(directory, cx);
+    }
+
+    fn load_picker_directory(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
+        let Some(Panel::Picker(p)) = &mut self.buffers.panel else {
+            return;
         };
-        let query = if value.ends_with('/') {
-            String::new()
-        } else {
-            path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
+        if p.directory.as_ref() != Some(&directory) {
+            p.selected = 0;
+            p.directory = Some(directory.clone());
+            self.sync_file_directory_watches(cx);
+        }
+        let retry = self.file_manager.directories().error(&directory).is_some();
+        self.request_file_directory(directory.clone(), retry, cx);
+        self.update_file_picker_candidates(&directory, cx);
+    }
+
+    pub(in crate::app) fn update_file_picker_candidates(
+        &mut self,
+        directory: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Panel::Picker(p)) = &mut self.buffers.panel else {
+            return;
         };
-        self.buffers.file_request = self.buffers.file_request.wrapping_add(1);
-        let request = self.buffers.file_request;
-        self.buffers.file_candidates.clear();
-        let load = cx.background_executor().spawn(async move {
-            let show_hidden = !query.is_empty();
-            let query = NameQuery::new(query.trim());
-            let mut entries = std::fs::read_dir(directory)?
-                .filter_map(Result::ok)
-                .filter_map(|entry| {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    if !show_hidden && name.starts_with('.') {
-                        return None;
-                    }
-                    let path = entry.path();
-                    let directory = path.is_dir();
-                    if !directory && !crate::preview::is_supported_document(&path) {
-                        return None;
-                    }
-                    let score = query.score(&name, "")?;
-                    Some((
-                        !directory,
-                        std::cmp::Reverse(score),
-                        name.to_lowercase(),
-                        Candidate {
-                            heading: None,
-                            id: None,
-                            name: if directory { format!("{name}/") } else { name },
-                            path: path.to_string_lossy().into_owned(),
-                            dirty: false,
-                            current: false,
-                        },
-                    ))
-                })
-                .collect::<Vec<_>>();
-            entries.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
-            Ok::<_, std::io::Error>(
-                entries
-                    .into_iter()
-                    .map(|(_, _, _, c)| c)
-                    .collect::<Vec<_>>(),
-            )
-        });
-        self.buffers.file_task = Some(cx.spawn(async move |this, cx| {
-            let result = load.await;
+        if p.directory.as_deref() != Some(directory) {
+            return;
+        }
+        // Replacing or closing the picker drops its previous filtering task.
+        p.filter_task = None;
+        p.file_candidates.clear();
+        let store = self.file_manager.directories();
+        let Some(snapshot) = store
+            .snapshot(directory)
+            .filter(|_| store.is_current(directory))
+        else {
+            return;
+        };
+        let entries = Arc::clone(&snapshot.entries);
+        let text = &p.input.read(cx).text;
+        let query = text.rsplit('/').next().unwrap_or("").to_owned();
+        let matches = cx.background_spawn(async move { matching_files(&entries, &query) });
+        p.filter_task = Some(cx.spawn(async move |this, cx| {
+            let candidates = matches.await;
             let _ = this.update(cx, |this, cx| {
-                if request != this.buffers.file_request {
-                    return;
-                }
-                match result {
-                    Ok(items) => this.buffers.file_candidates = items,
-                    Err(error) => {
-                        if let Some(Panel::Picker(p)) = &mut this.buffers.panel {
-                            p.message = Some(error.to_string());
-                        }
-                    }
-                }
                 if let Some(Panel::Picker(p)) = &mut this.buffers.panel {
-                    p.selected = 0;
+                    p.selected = p.selected.min(candidates.len().saturating_sub(1));
+                    p.file_candidates = candidates;
+                    p.filter_task = None;
+                    cx.notify();
                 }
-                this.buffers.file_task = None;
-                cx.notify();
             });
         }));
     }
 }
 
-fn expand_path(value: &str) -> PathBuf {
-    if let Some(tail) = value.strip_prefix("~/") {
-        return std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default()
-            .join(tail);
+fn matching_files(entries: &[Arc<FileEntry>], query: &str) -> Vec<Arc<FileEntry>> {
+    let show_hidden = !query.is_empty();
+    let query = NameQuery::new(query.trim());
+    let mut matches = entries
+        .iter()
+        .filter_map(|entry| {
+            let target = entry.metadata.target_type?;
+            if entry.metadata.hidden && !show_hidden {
+                return None;
+            }
+            if !target.is_dir()
+                && !(target.is_file() && crate::preview::supports_document_path(&entry.path))
+            {
+                return None;
+            }
+            let name = &entry.display_name;
+            let score = query.score(name, "")?;
+            Some((
+                (
+                    !target.is_dir(),
+                    std::cmp::Reverse(score),
+                    name.to_lowercase(),
+                ),
+                entry,
+            ))
+        })
+        .collect::<Vec<_>>();
+    matches.sort_by(|(a, _), (b, _)| a.cmp(b));
+    matches
+        .into_iter()
+        .map(|(_, entry)| Arc::clone(entry))
+        .collect()
+}
+
+impl Picker {
+    // Keep the native directory when the editable text contains a lossy display name.
+    fn resolve_file_input(&self, value: &str) -> PathBuf {
+        if let Some(directory) = &self.directory
+            && directory.to_str().is_none()
+            && let Ok(tail) = Path::new(value).strip_prefix(directory.to_string_lossy().as_ref())
+        {
+            return directory.join(tail);
+        }
+        if let Some(tail) = value.strip_prefix("~/") {
+            return std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default()
+                .join(tail);
+        }
+        std::env::current_dir().unwrap_or_default().join(value)
     }
-    let path = PathBuf::from(value);
-    if path.is_absolute() {
-        path
-    } else {
-        std::env::current_dir().unwrap_or_default().join(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn empty_search_keeps_the_browsed_directory_subscribed(cx: &mut gpui::TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        git2::Repository::init(temp.path()).unwrap();
+        let file = temp.path().join("guide.md");
+        std::fs::write(&file, "# Guide").unwrap();
+        let workspace = cx.new(|_| WorkspaceWindow::with_split_layout(false));
+        workspace.update(cx, |w, cx| {
+            w.open_buffer_picker(PickerIntent::File, cx);
+            let Some(Panel::Picker(p)) = &w.buffers.panel else {
+                unreachable!()
+            };
+            let query = temp.path().join("absent");
+            p.input.update(cx, |input, cx| {
+                input.sync(query.to_str().unwrap(), cx);
+                cx.emit(InputEvent::Changed(input.text.clone()));
+            });
+        });
+        cx.run_until_parked();
+        workspace.update(cx, |w, cx| {
+            assert!(w.buffer_candidates(cx).is_empty());
+            assert_eq!(
+                w.git_change(&file).unwrap().kind,
+                crate::file_manager::git::Change::Untracked
+            );
+            w.dismiss_buffer_panel(cx);
+            assert!(w.git_change(&file).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn filtering_reuses_the_directory_snapshot_and_follows_links(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir(root.join("pages")).unwrap();
+        for name in ["guide.md", ".private.org", "image.png"] {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        symlink("pages", root.join("shortcut")).unwrap();
+        symlink("guide.md", root.join("link.md")).unwrap();
+        symlink("missing", root.join("broken.md")).unwrap();
+        let workspace = cx.new(|_| WorkspaceWindow::with_split_layout(false));
+        workspace.update(cx, |w, cx| {
+            w.open_buffer_picker(PickerIntent::File, cx);
+            w.enter_picker_directory(root.to_owned(), cx);
+        });
+        cx.run_until_parked();
+        let names = |w: &WorkspaceWindow, cx: &App| {
+            w.buffer_candidates(cx)
+                .into_iter()
+                .map(|c| c.name)
+                .collect::<Vec<_>>()
+        };
+        let snapshot = workspace.update(cx, |w, cx| {
+            assert_eq!(names(w, cx), ["pages/", "shortcut/", "guide.md", "link.md"]);
+            let store = w.file_manager.directories();
+            let snapshot = store.snapshot(root).unwrap().clone();
+            let Some(Panel::Picker(p)) = &w.buffers.panel else {
+                unreachable!()
+            };
+            p.input
+                .update(cx, |i, cx| i.sync(&format!("{}/.pri", root.display()), cx));
+            w.refresh_file_candidates(cx);
+            snapshot
+        });
+        cx.run_until_parked();
+        workspace.update(cx, |w, cx| {
+            assert_eq!(names(w, cx), [".private.org"]);
+            let store = w.file_manager.directories();
+            assert!(!store.is_loading(root));
+            assert!(Arc::ptr_eq(&snapshot, store.snapshot(root).unwrap()));
+        });
+    }
+
+    #[gpui::test]
+    fn recent_file_and_directory_completion_preserve_native_paths(cx: &mut gpui::TestAppContext) {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+        let directory = PathBuf::from("/tmp").join(OsString::from_vec(b"notes-\xff".to_vec()));
+        let path = directory.join("guide.md");
+        let workspace = cx.new(|_| WorkspaceWindow::with_split_layout(false));
+        workspace.update(cx, |w, cx| {
+            w.recent_documents = vec![crate::recent_documents::RecentDocument {
+                path: path.clone(),
+                opened_at: 1,
+            }];
+            w.open_buffer_picker(PickerIntent::Switch, cx);
+            let candidates = w.buffer_candidates(cx);
+            assert_eq!(candidates[0].path(), Some(path.as_path()));
+            w.open_buffer_picker(PickerIntent::File, cx);
+            w.enter_picker_directory(directory, cx);
+            let Some(Panel::Picker(p)) = &w.buffers.panel else {
+                unreachable!()
+            };
+            assert_eq!(p.resolve_file_input(&path.to_string_lossy()), path);
+        });
     }
 }

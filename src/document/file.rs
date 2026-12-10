@@ -20,7 +20,7 @@ const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct FileResourceId {
     device: u64,
     file: u64,
@@ -86,7 +86,7 @@ impl FileStamp {
 
     fn from_metadata(metadata: &fs::Metadata, len: u64, content_hash: u64) -> Self {
         Self {
-            resource_id: resource_id(metadata),
+            resource_id: Some(FileResourceId::from_metadata(metadata)),
             modified: metadata.modified().ok(),
             len,
             content_hash,
@@ -95,16 +95,23 @@ impl FileStamp {
 }
 
 fn same_metadata(left: &fs::Metadata, right: &fs::Metadata) -> bool {
-    resource_id(left) == resource_id(right)
+    FileResourceId::from_metadata(left) == FileResourceId::from_metadata(right)
         && left.len() == right.len()
         && left.modified().ok() == right.modified().ok()
 }
 
-fn resource_id(metadata: &fs::Metadata) -> Option<FileResourceId> {
-    Some(FileResourceId {
-        device: metadata.dev(),
-        file: metadata.ino(),
-    })
+impl FileResourceId {
+    #[cfg(test)]
+    pub(crate) fn for_test(file: u64) -> Self {
+        Self { device: 1, file }
+    }
+
+    pub(crate) fn from_metadata(metadata: &fs::Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            file: metadata.ino(),
+        }
+    }
 }
 
 pub(crate) fn resolve_symlink_target(path: &Path) -> PathBuf {
@@ -193,6 +200,17 @@ pub enum SyncState {
 }
 
 impl SyncState {
+    pub(crate) fn disk_resource(&self) -> Option<FileResourceId> {
+        match self {
+            Self::InSync { stamp }
+            | Self::Dirty { base: stamp }
+            | Self::Conflict {
+                external: stamp, ..
+            } => stamp.resource_id,
+            Self::Missing { .. } => None,
+        }
+    }
+
     pub fn base(&self) -> &FileStamp {
         match self {
             Self::InSync { stamp } => stamp,

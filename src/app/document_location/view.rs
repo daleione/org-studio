@@ -1,10 +1,11 @@
 use super::*;
+use crate::app::file_status::{FileHint, FileStatus};
 use crate::{
     components::{
         UiTextExt,
         icon::{Icon, file_icon, icon},
     },
-    theme::{NavigationColors, current_theme, navigation_colors},
+    theme::{current_theme, navigation_colors},
     typography::{ui_font, ui_px},
 };
 use gpui::{App, MouseButton, Role, div, prelude::*, px, rgb, uniform_list};
@@ -127,7 +128,8 @@ impl WorkspaceWindow {
         } else {
             None
         };
-        let source = s.source.clone();
+        let files = self.file_rows(cx);
+        let matcher = NameQuery::new(&s.query);
         let selected = s.selected;
         let workspace = cx.entity();
         let height =
@@ -156,10 +158,10 @@ impl WorkspaceWindow {
                                     let entry = &entries[i];
                                     location_row(
                                         Arc::clone(entry),
-                                        entry.path.as_ref() == source,
+                                        files.entry(entry),
+                                        &matcher,
                                         i == selected,
                                         interactive.then(|| workspace.clone()),
-                                        colors,
                                         window,
                                         cx,
                                     )
@@ -232,14 +234,15 @@ impl WorkspaceWindow {
 
 fn location_row(
     entry: Arc<FileEntry>,
-    active: bool,
+    state: FileStatus,
+    matcher: &NameQuery,
     selected: bool,
     workspace: Option<Entity<WorkspaceWindow>>,
-    colors: NavigationColors,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
     let theme = current_theme();
+    let colors = navigation_colors();
     let supported = entry.is_directory() || crate::preview::supports_workspace_path(&entry.path);
     let fg = if selected {
         colors.selected_foreground
@@ -248,7 +251,7 @@ fn location_row(
     } else {
         theme.foreground_dim
     };
-    let ink = colors.file_icon_color(selected, entry.is_directory() || active);
+    let ink = colors.file_icon_color(selected, entry.is_directory() || state.is_current());
     div()
         .id(("location-entry", entry.id.0 as usize))
         .w_full()
@@ -263,30 +266,22 @@ fn location_row(
         .when(!selected && workspace.is_some(), |row| {
             row.hover(|style| style.bg(rgb(theme.background_alt)))
         })
+        .child(state.check())
         .child(file_icon(&entry, ui_px(16.), ink, selected, window, cx))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child_text(entry.display_name.to_string()),
-        )
-        .when(active || entry.is_directory(), |row| {
-            row.child(icon(
-                if active {
-                    Icon::Check
-                } else {
-                    Icon::ChevronRight
-                },
-                ui_px(10.),
-                ink,
-                window,
-            ))
+        .child(div().flex_1().min_w_0().child(state.filename(
+            matcher.styled_name(entry.display_name.to_string().into()),
+            true,
+        )))
+        .children(state.badge(selected.then_some(fg)))
+        .when(entry.is_directory(), |row| {
+            row.child(icon(Icon::ChevronRight, ui_px(10.), ink, window))
         })
         .when_some(workspace, |row, workspace| {
+            let label = state.label(&entry.display_name, workspace.read(cx).language);
             row.role(Role::ListBoxOption)
                 .aria_selected(selected)
-                .aria_label(entry.display_name.to_string())
+                .aria_label(label.clone())
+                .tooltip(move |_, cx| cx.new(|_| FileHint(label.clone())).into())
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();

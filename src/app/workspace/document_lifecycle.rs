@@ -721,6 +721,7 @@ impl WorkspaceWindow {
                 }
             }
         };
+        self.sync_file_directory_watches(cx);
         self.apply_pending_navigation(generation, cx);
         true
     }
@@ -778,6 +779,7 @@ impl WorkspaceWindow {
             self.open(path, cx);
         } else {
             crate::recent_documents::remove(&mut self.recent_documents, &path);
+            self.sync_file_directory_watches(cx);
             self.home_error = Some(
                 format!(
                     "The recent document is no longer available: {}",
@@ -791,6 +793,7 @@ impl WorkspaceWindow {
 
     pub(crate) fn clear_recent_documents(&mut self, cx: &mut Context<Self>) {
         crate::recent_documents::clear(&mut self.recent_documents);
+        self.sync_file_directory_watches(cx);
         self.home_error = None;
         cx.notify();
     }

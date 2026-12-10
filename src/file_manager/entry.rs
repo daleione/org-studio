@@ -1,3 +1,4 @@
+use crate::document::FileResourceId;
 use std::{
     collections::HashMap,
     ffi::OsString,
@@ -50,9 +51,6 @@ impl<'a> EntryLookup<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct FileResourceId(pub u64);
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EntryKind {
     Parent,
@@ -78,11 +76,14 @@ pub enum Mark {
     Delete,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct EntryMetadata {
     pub byte_len: Option<u64>,
     pub modified: Option<SystemTime>,
     pub hidden: bool,
+    /// Type of the opened target, following a symlink if present.
+    pub target_type: Option<std::fs::FileType>,
+    pub symlink_resource: Option<FileResourceId>,
     pub symlink_target: Option<PathBuf>,
 }
 
@@ -107,12 +108,16 @@ impl FileEntry {
             display_name: name.to_string_lossy().into_owned().into(),
             path: path.into(),
             kind: EntryKind::Directory,
-            metadata: EntryMetadata {
-                byte_len: None,
-                modified: None,
-                hidden: false,
-                symlink_target: None,
-            },
+            metadata: EntryMetadata::default(),
+        }
+    }
+
+    /// The document opened by this entry. File operations use resource_id of the entry itself.
+    pub(crate) fn document_resource(&self) -> Option<FileResourceId> {
+        if self.kind == EntryKind::Symlink {
+            self.metadata.symlink_resource
+        } else {
+            self.resource_id
         }
     }
 

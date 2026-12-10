@@ -343,6 +343,7 @@ impl WorkspaceWindow {
                 .parked
                 .retain(|d| d.document.session.read(cx).id() != id);
         }
+        self.sync_file_directory_watches(cx);
         cx.notify();
     }
 
@@ -449,6 +450,7 @@ impl WorkspaceWindow {
                             soft_wrap: true,
                             preview: None,
                         });
+                        this.sync_file_directory_watches(cx);
                     }
                     Ok(_) => unreachable!("source-only load"),
                     Err((path, error)) => {

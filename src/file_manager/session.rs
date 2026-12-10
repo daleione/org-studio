@@ -607,7 +607,7 @@ mod tests {
         let name = path.file_name().unwrap_or_default().to_os_string();
         FileEntry {
             id: EntryId(id),
-            resource_id: Some(FileResourceId(id)),
+            resource_id: Some(FileResourceId::for_test(id)),
             path: Arc::from(path),
             os_name: Arc::new(name.clone()),
             display_name: Arc::from(name.to_string_lossy().as_ref()),
@@ -615,8 +615,7 @@ mod tests {
             metadata: EntryMetadata {
                 byte_len: None,
                 modified: Some(SystemTime::UNIX_EPOCH),
-                hidden: false,
-                symlink_target: None,
+                ..EntryMetadata::default()
             },
         }
     }
@@ -852,7 +851,7 @@ mod tests {
         let old_path = directory.join("old.org");
         let new_path = directory.join("new.org");
         let mut old_entry = entry(1, &old_path, EntryKind::OrgFile);
-        old_entry.resource_id = Some(FileResourceId(42));
+        old_entry.resource_id = Some(FileResourceId::for_test(42));
         let mut session = DiredSession::empty(directory.clone());
         navigate(
             &mut session,
@@ -864,7 +863,7 @@ mod tests {
         session.mark_selected(Mark::Delete);
 
         let mut renamed_entry = entry(2, &new_path, EntryKind::OrgFile);
-        renamed_entry.resource_id = Some(FileResourceId(42));
+        renamed_entry.resource_id = Some(FileResourceId::for_test(42));
         let load = session.begin_navigation(DiredSession::intent_for(
             directory.clone(),
             NavigationCause::Refresh,
@@ -895,7 +894,7 @@ mod tests {
         let old_path = directory.join("old.org");
         let new_path = directory.join("new.org");
         let mut old_entry = entry(1, &old_path, EntryKind::OrgFile);
-        old_entry.resource_id = Some(FileResourceId(42));
+        old_entry.resource_id = Some(FileResourceId::for_test(42));
         let mut session = DiredSession::empty(directory.clone());
         navigate(
             &mut session,
@@ -907,7 +906,7 @@ mod tests {
         session.mark_selected(Mark::Selected);
 
         let mut renamed_entry = entry(2, &new_path, EntryKind::OrgFile);
-        renamed_entry.resource_id = Some(FileResourceId(42));
+        renamed_entry.resource_id = Some(FileResourceId::for_test(42));
         navigate(
             &mut session,
             &directory,

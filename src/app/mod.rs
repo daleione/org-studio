@@ -46,6 +46,7 @@ pub use file_overview::benchmark::run_visual_check;
 pub use file_overview::frame_bench::bench_overview_grid;
 mod babel_ui;
 mod file_manager;
+mod file_status;
 #[cfg(feature = "visual-check")]
 pub use file_manager::run_visual_check as run_file_tree_visual_check;
 mod home;

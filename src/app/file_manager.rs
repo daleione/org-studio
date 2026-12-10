@@ -61,6 +61,7 @@ fn dired_row_height() -> Pixels {
 }
 
 pub(crate) struct FileManagerHost {
+    git: watch::GitHost,
     directory_watch: Option<watch::DirectoryWatch>,
     directories: DirectoryStore,
     directory_tasks: HashMap<PathBuf, gpui::Task<()>>,
@@ -91,6 +92,7 @@ impl FileManagerHost {
 
     pub(crate) fn new(sidebar_width: u16) -> Self {
         Self {
+            git: Default::default(),
             directory_watch: None,
             directories: DirectoryStore::default(),
             directory_tasks: HashMap::new(),
@@ -293,6 +295,7 @@ impl WorkspaceWindow {
                 this.file_manager.directory_tasks.remove(&request.directory);
                 this.commit_dired_directory(&request.directory, cx);
                 this.update_location_candidates(&request.directory);
+                this.update_file_picker_candidates(&request.directory, cx);
                 if this
                     .file_manager
                     .tree

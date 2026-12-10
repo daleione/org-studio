@@ -1907,7 +1907,7 @@ fn opening_files_during_overview_keeps_the_origin_and_adds_a_background_session(
         assert!(
             w.overview_items(cx)
                 .iter()
-                .any(|item| item.path == path.to_string_lossy())
+                .any(|item| item.path.as_deref() == Some(path.as_path()))
         );
     });
 }

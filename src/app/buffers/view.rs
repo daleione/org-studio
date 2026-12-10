@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::{file_status::FileHint, name_match::NameQuery};
 use crate::components::UiTextExt;
 use crate::components::selection_style::HOVER_BACKGROUND;
 use crate::typography::{ui_family, ui_px};
@@ -212,27 +213,26 @@ impl WorkspaceWindow {
         } else {
             self.buffer_text("已打开", "Open documents")
         };
+        let browsing_files = p.intent == PickerIntent::File;
+        let query = p.input.read(cx).text.trim();
+        let matcher = NameQuery::new(if browsing_files {
+            query.rsplit('/').next().unwrap_or("")
+        } else {
+            query
+        });
         let mut rows = Vec::new();
         for (index, c) in items.into_iter().enumerate() {
             let row_entity = entity.clone();
             let close_entity = entity.clone();
-            let id = c.id;
+            let id = c.document_id();
             let selected = index == p.selected;
-            let state = if c.dirty {
-                self.buffer_text("已修改", "Modified")
-            } else if c.current {
-                self.buffer_text("当前", "Current")
-            } else {
-                ""
-            };
-            let path = if c.path.is_empty() {
-                self.buffer_text("草稿", "Draft").to_owned()
-            } else {
-                Path::new(&c.path)
-                    .parent()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            };
+            let state = &c.status;
+            let label = state.label(&c.name, self.language);
+            let path = c
+                .path()
+                .and_then(Path::parent)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| self.buffer_text("草稿", "Draft").to_owned());
             rows.push(
                 div()
                     .id(("buffer-row", index))
@@ -246,6 +246,11 @@ impl WorkspaceWindow {
                     .cursor_pointer()
                     .when(selected, |s| s.bg(rgb(theme.accent_bg)))
                     .hover(|s| s.bg(rgb(theme.hover)))
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_selected(selected)
+                    .aria_label(label.clone())
+                    .tooltip(move |_, cx| cx.new(|_| FileHint(label.clone())).into())
+                    .child(state.check())
                     .child(
                         div()
                             .flex_1()
@@ -257,7 +262,10 @@ impl WorkspaceWindow {
                                     .truncate()
                                     .text_size(ui_px(13.))
                                     .text_color(rgb(theme.foreground))
-                                    .child_text(c.name),
+                                    .child(state.filename(
+                                        matcher.styled_name(c.name.into()),
+                                        browsing_files,
+                                    )),
                             )
                             .child(
                                 div()
@@ -267,18 +275,7 @@ impl WorkspaceWindow {
                                     .child_text(path),
                             ),
                     )
-                    .child(
-                        div()
-                            .w(px(66.))
-                            .flex_none()
-                            .text_size(ui_px(11.))
-                            .text_color(rgb(if c.dirty {
-                                theme.warning
-                            } else {
-                                theme.foreground_muted
-                            }))
-                            .child_text(state),
-                    )
+                    .children(state.badge(None))
                     .when_some(id, |row, id| {
                         row.child(
                             button(("buffer-row-close", index), "×")
@@ -301,24 +298,32 @@ impl WorkspaceWindow {
                     }),
             );
         }
-        let hint = p.message.clone().unwrap_or_else(|| {
-            if p.pending_confirm {
-                self.buffer_text("再次按 Enter 确认新建", "Press Enter again to create")
+        let directory_error = p
+            .directory
+            .as_ref()
+            .and_then(|d| self.file_manager.directories().error(d));
+        let hint = p
+            .message
+            .clone()
+            .or_else(|| directory_error.map(ToString::to_string))
+            .unwrap_or_else(|| {
+                if p.pending_confirm {
+                    self.buffer_text("再次按 Enter 确认新建", "Press Enter again to create")
+                        .to_owned()
+                } else if total == 0
+                    && !p.input.read(cx).text.trim().is_empty()
+                    && p.intent != PickerIntent::Close
+                {
+                    self.buffer_text("Enter 新建 · C-g 取消", "Enter to create · C-g to cancel")
+                        .to_owned()
+                } else {
+                    self.buffer_text(
+                        "↑ ↓ 选择 · Enter 确认 · C-g 取消",
+                        "↑ ↓ Select · Enter Confirm · C-g Cancel",
+                    )
                     .to_owned()
-            } else if total == 0
-                && !p.input.read(cx).text.trim().is_empty()
-                && p.intent != PickerIntent::Close
-            {
-                self.buffer_text("Enter 新建 · C-g 取消", "Enter to create · C-g to cancel")
-                    .to_owned()
-            } else {
-                self.buffer_text(
-                    "↑ ↓ 选择 · Enter 确认 · C-g 取消",
-                    "↑ ↓ Select · Enter Confirm · C-g Cancel",
-                )
-                .to_owned()
-            }
-        });
+                }
+            });
         div()
             .size_full()
             .flex()

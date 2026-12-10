@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::{file_status::FileHint, name_match::NameQuery};
 use crate::components::UiTextExt;
 use crate::typography::ui_px;
 use gpui::{AnyElement, MouseButton, div, prelude::*, px, rgb};
@@ -13,6 +14,12 @@ impl WorkspaceWindow {
     ) -> AnyElement {
         let theme = crate::theme::current_theme();
         let headings = p.input.read(cx).text.trim_start().starts_with('@');
+        let query = p.input.read(cx).text.trim();
+        let matcher = NameQuery::new(if headings {
+            query.trim_start_matches('@').trim()
+        } else {
+            query
+        });
         let narrow = self.buffers.available < 480.;
         let items = self.buffer_candidates(cx);
         let total = items.len();
@@ -28,33 +35,28 @@ impl WorkspaceWindow {
         let mut rows = Vec::new();
         for (index, item) in items.into_iter().enumerate() {
             let entity = entity.clone();
-            let state = if let Some(heading) = &item.heading {
-                format!("{} {}", self.buffer_text("行", "Ln"), heading.line)
-            } else {
-                if item.dirty {
-                    self.buffer_text("已修改", "Modified")
-                } else if item.current {
-                    self.buffer_text("当前", "Current")
-                } else if item.id.is_some() {
-                    self.buffer_text("已打开", "Open")
+            let state = &item.status;
+            let label = state.label(&item.name, self.language);
+            let (line, detail) =
+                if let picker::PickerTarget::Heading { entry, breadcrumb } = &item.target {
+                    (
+                        Some(format!("{} {}", self.buffer_text("行", "Ln"), entry.line)),
+                        breadcrumb.clone(),
+                    )
                 } else {
-                    self.buffer_text("最近", "Recent")
-                }
-                .to_owned()
-            };
-            let detail = if headings {
-                item.path
-            } else {
-                let parent = Path::new(&item.path).parent().unwrap_or(Path::new(""));
-                home.as_ref()
-                    .and_then(|home| {
-                        parent
-                            .strip_prefix(home)
-                            .ok()
-                            .map(|p| format!("~/{}", p.display()))
-                    })
-                    .unwrap_or_else(|| parent.display().to_string())
-            };
+                    let parent = item.path().and_then(Path::parent).unwrap_or(Path::new(""));
+                    (
+                        None,
+                        home.as_ref()
+                            .and_then(|home| {
+                                parent
+                                    .strip_prefix(home)
+                                    .ok()
+                                    .map(|p| format!("~/{}", p.display()))
+                            })
+                            .unwrap_or_else(|| parent.display().to_string()),
+                    )
+                };
             rows.push(
                 div()
                     .id(("quick-open-row", index))
@@ -67,6 +69,10 @@ impl WorkspaceWindow {
                     .items_center()
                     .gap(px(12.))
                     .cursor_pointer()
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_selected(index == p.selected)
+                    .aria_label(label.clone())
+                    .tooltip(move |_, cx| cx.new(|_| FileHint(label.clone())).into())
                     .when(index == p.selected, |row| row.bg(rgb(theme.accent_bg)))
                     .hover(|row| row.bg(rgb(theme.hover)))
                     .child(
@@ -81,14 +87,11 @@ impl WorkspaceWindow {
                                 String::new()
                             }),
                     )
+                    .when(!headings, |row| row.child(state.check()))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(ui_px(13.))
-                            .text_color(rgb(theme.foreground))
-                            .child_text(item.name),
+                        div().flex_1().min_w_0().text_size(ui_px(13.)).child(
+                            state.filename(matcher.styled_name(item.name.into()), !headings),
+                        ),
                     )
                     .when(!narrow, |row| {
                         row.child(
@@ -101,20 +104,15 @@ impl WorkspaceWindow {
                                 .child_text(detail),
                         )
                     })
-                    .child(
-                        div()
-                            .w(px(if narrow { 54. } else { 68. }))
-                            .flex_none()
-                            .text_right()
-                            .truncate()
-                            .text_size(ui_px(11.))
-                            .text_color(rgb(if item.dirty {
-                                theme.warning
-                            } else {
-                                theme.foreground_dim
-                            }))
-                            .child_text(state),
-                    )
+                    .when_some(line, |row, line| {
+                        row.child(
+                            div()
+                                .text_size(ui_px(11.))
+                                .text_color(rgb(theme.foreground_dim))
+                                .child_text(line),
+                        )
+                    })
+                    .when(!headings, |row| row.children(state.badge(None)))
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         cx.stop_propagation();
                         entity.update(cx, |w, cx| {

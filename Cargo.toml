@@ -39,6 +39,7 @@ pulldown-cmark = "0.13"
 regex-syntax = "0.8"
 ropey = "1.6.1"
 roxmltree = "0.21"
+unicode-normalization = "0.1"
 unicode-segmentation = "1.13"
 unicode-script = "0.5"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
@@ -80,6 +81,7 @@ fontdb = "0.23"
 sys-locale = "0.3.2"
 
 # Files, system and media
+git2 = { version = "0.21.0", default-features = false }
 image = "0.25.10"
 icu_collator = "2.3.1"
 icu_locale_core = "2.3"
