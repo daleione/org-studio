@@ -411,7 +411,7 @@ impl RowShaping<'_> {
                 let run = TextRun {
                     len: number.len(),
                     font: self.style.font(),
-                    color: rgba((accent << 8) | 0xd0).into(),
+                    color: crate::components::source_block::number_ink(accent).into(),
                     background_color: None,
                     underline: None,
                     strikethrough: None,

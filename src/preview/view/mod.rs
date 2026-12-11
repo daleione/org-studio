@@ -10,6 +10,7 @@ mod code_block;
 mod document;
 pub(in crate::preview) mod inline_text;
 mod markdown_block;
+mod scroll_block;
 mod selectable_text;
 pub(in crate::preview) mod styled_text;
 
@@ -20,8 +21,18 @@ struct ReadingRowContext {
     style: PreviewStyle,
 }
 
+type LinkAvailability = std::rc::Rc<dyn Fn(&str) -> bool>;
+
+#[derive(Clone)]
+pub(crate) struct ReadingCapabilities {
+    pub(crate) edit_document: bool,
+    pub(crate) open_image: bool,
+    pub(crate) follow_link: Option<LinkAvailability>,
+}
+
 #[derive(Clone)]
 pub(in crate::preview) struct ReadingInteraction {
+    capabilities: ReadingCapabilities,
     pub(in crate::preview) document: Arc<crate::preview::PreviewSnapshot>,
     pub(in crate::preview) search_ranges: Arc<[crate::document::ByteRange]>,
     pub(in crate::preview) search_current: Option<crate::document::ByteRange>,
@@ -66,17 +77,18 @@ struct ReadingRowHost<'a> {
     available_width: f32,
     zoom: f32,
     style: PreviewStyle,
-    table_scroll_handles: &'a std::collections::HashMap<super::BlockId, gpui::ScrollHandle>,
+    block_scroll_handles: &'a std::collections::HashMap<super::BlockId, gpui::ScrollHandle>,
     interaction: Option<&'a ReadingInteraction>,
     extra_bottom_padding: bool,
 }
 
 use code_block::render_code_row;
-pub(crate) use document::{ReadingRenderOptions, render_reading_document};
+pub(crate) use document::{ReadingMinimapOptions, ReadingRenderOptions, render_reading_document};
 pub(in crate::preview) use document::{
     reading_row_selection, reading_search_ranges, reading_segment_selection,
 };
 use markdown_block::render_markdown_block;
+pub(super) use scroll_block::scroll_block_row;
 pub(in crate::preview) use selectable_text::{
     ReadingRowBounds, ReadingRowScope, SelectableReadingText,
 };

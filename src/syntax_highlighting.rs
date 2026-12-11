@@ -1,5 +1,7 @@
 //! Surface-neutral source-code highlighting shared by Editor and Reading.
 
+pub(crate) mod brackets;
+
 use std::{
     collections::HashMap,
     path::Path,

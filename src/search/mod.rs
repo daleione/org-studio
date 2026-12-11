@@ -47,7 +47,7 @@ pub enum ReplacementError {
 
 /// Streaming KMP over Unicode scalars; offsets always refer to original UTF-8 bytes.
 pub fn scan(
-    snapshot: &DocumentSnapshot,
+    snapshot: &dyn TextSnapshot,
     query: &Query,
     cancel: &AtomicBool,
     limit: usize,
@@ -56,7 +56,7 @@ pub fn scan(
 }
 
 pub fn scan_progress(
-    snapshot: &DocumentSnapshot,
+    snapshot: &dyn TextSnapshot,
     query: &Query,
     cancel: &AtomicBool,
     limit: usize,

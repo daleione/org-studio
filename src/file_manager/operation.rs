@@ -200,8 +200,11 @@ pub fn execute_operation(plan: &OperationPlan) -> OperationReport {
         }
         OperationPlan::Trash { sources } => {
             for source in sources.iter() {
+                #[cfg(not(target_os = "ios"))]
                 let result = std::path::absolute(source)
                     .and_then(|path| trash::delete(path).map_err(io::Error::other));
+                #[cfg(target_os = "ios")]
+                let result = Err(io::Error::from(io::ErrorKind::Unsupported));
                 report.record(source, None, result);
             }
         }

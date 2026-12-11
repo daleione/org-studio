@@ -837,7 +837,32 @@ fn fold_refresh_never_reuses_a_tile_from_different_geometry() {
 }
 
 #[test]
-fn style_invalidation_retains_the_previous_complete_tile_frame() {
+fn scrolling_moves_raster_tiles_without_resampling_their_glyphs() {
+    let image = Arc::new(RenderImage::new(SmallVec::from_elem(
+        Frame::new(RgbaImage::new(183, 1007)),
+        1,
+    )));
+    for scale in [1.0, 1.5, 2.0] {
+        let tile = RasterTilePaint {
+            image: image.clone(),
+            y: -11.375,
+            raster_scale: scale,
+        };
+        for step in 0..12 {
+            let bounds = tile.bounds(
+                gpui::point(gpui::px(0.25), gpui::px(step as f32 / 3.)),
+                scale,
+            );
+            let top = (f32::from(bounds.top()) * scale).round();
+            let bottom = (f32::from(bounds.bottom()) * scale).round();
+            assert_eq!(bottom - top, 1007.);
+            assert!((f32::from(bounds.top()) * scale - top).abs() < 0.001);
+        }
+    }
+}
+
+#[test]
+fn incomplete_frames_retain_only_the_same_visible_rows() {
     let state = MinimapState::new();
     let key = tile_key(
         &[0, 1],
@@ -859,29 +884,52 @@ fn style_invalidation_retains_the_previous_complete_tile_frame() {
         .unwrap()
         .insert_batch(vec![(key, image.clone())], &[key]);
     let index = test_line_index(96, 1, MinimapDensity::Compact, &[0, 1], &[0.0, 24.0]);
-    *state.retained_style_frame.lock().unwrap() = Some(super::frame::PreparedMinimapFrame::new(
+    let complete = super::frame::PreparedMinimapFrame::new(
         1,
         index,
         MinimapViewport::default(),
         SmallVec::from_vec(vec![RasterTilePaint {
             image,
             y: 0.0,
-            width: 96.0,
-            height: 10.0,
+            raster_scale: 2.0,
         }]),
         SmallVec::new(),
-    ));
-
+    );
+    state.frame_for_paint(complete.clone(), true);
+    let missing = |generation| {
+        super::frame::PreparedMinimapFrame::new(
+            generation,
+            complete.line_index.clone(),
+            MinimapViewport::default(),
+            SmallVec::new(),
+            SmallVec::new(),
+        )
+    };
+    assert_eq!(state.frame_for_paint(missing(1), false).tiles.len(), 1);
     state.invalidate_style();
-
     assert_eq!(state.raster_tiles.lock().unwrap().entries.len(), 1);
     assert!(state.raster_tiles.lock().unwrap().in_flight.is_empty());
-    assert!(
-        state
-            .retain_style_frame
-            .load(std::sync::atomic::Ordering::Acquire)
+    let retained = state.frame_for_paint(missing(1), false);
+    let tile = &retained.tiles[0];
+    let origin = gpui::point(gpui::px(0.5), gpui::px(0.5));
+    let retina = tile.bounds(origin, 2.0);
+    let standard = tile.bounds(origin, 1.0);
+    assert_eq!(retina.size, gpui::size(gpui::px(0.5), gpui::px(0.5)));
+    assert_eq!(standard.size, retina.size);
+    assert_eq!(standard.origin, gpui::point(gpui::px(1.0), gpui::px(1.0)));
+    assert!(state.frame_for_paint(missing(2), false).tiles.is_empty());
+    state.frame_for_paint(complete.clone(), true);
+    let folded = super::frame::PreparedMinimapFrame::new(
+        1,
+        test_line_index(96, 2, MinimapDensity::Compact, &[0], &[0.]),
+        MinimapViewport::default(),
+        SmallVec::new(),
+        SmallVec::new(),
     );
-    assert!(state.retained_style_frame.lock().unwrap().is_some());
+    assert!(state.frame_for_paint(folded, false).tiles.is_empty());
+    state.frame_for_paint(complete.clone(), true);
+    assert!(state.frame_for_paint(missing(1), true).tiles.is_empty());
+    assert!(state.frame_for_paint(missing(1), false).tiles.is_empty());
 }
 
 #[test]

@@ -82,15 +82,14 @@ use text::{
     folded_display_text, local_marked, lower_fence_backticks, markdown_fence_backticks, shape_key,
 };
 
-const GUTTER_PADDING: f32 = 16.0;
+use crate::components::source_block::{
+    SOURCE_GUTTER_INSET, SOURCE_GUTTER_WIDTH, SOURCE_LINE_NUMBER_FONT_SCALE, SOURCE_TEXT_PADDING,
+};
+use crate::typography::DOCUMENT_GUTTER_PADDING as GUTTER_PADDING;
 const BLOCK_LEFT_INSET: f32 = 8.0;
 const BLOCK_RIGHT_INSET: f32 = 16.0;
 const BLOCK_TEXT_INSET: f32 = 16.0;
 const BLOCK_TEXT_RIGHT_PADDING: f32 = 8.0;
-const SOURCE_GUTTER_INSET: f32 = 1.0;
-const SOURCE_GUTTER_WIDTH: f32 = 24.0;
-const SOURCE_TEXT_PADDING: f32 = 4.0;
-const SOURCE_LINE_NUMBER_FONT_SCALE: f32 = 0.70;
 const SOURCE_RUN_BUTTON_SIZE: f32 = 20.0;
 const SOURCE_RUN_BUTTON_HIT_SLOP: f32 = 4.0;
 const SOURCE_RUN_ICON_FONT_SCALE: f32 = 0.82;
@@ -98,7 +97,6 @@ const SOURCE_COPY_BUTTON_SIZE: f32 = 26.0;
 const SOURCE_COPY_BUTTON_RIGHT_INSET: f32 = 10.0;
 const SOURCE_COPY_BUTTON_SPACE: f32 = SOURCE_COPY_BUTTON_SIZE + SOURCE_COPY_BUTTON_RIGHT_INSET;
 const BLOCK_VERTICAL_INSET: f32 = 2.0;
-const BLOCK_RADIUS: f32 = 7.0;
 /// Bottom-right grip of an inline image, plus the slack around its hit area.
 const INLINE_IMAGE_RESIZE_HANDLE_SIZE: f32 = 24.0;
 const INLINE_IMAGE_RESIZE_HANDLE_SLOP: f32 = 6.0;
@@ -118,20 +116,11 @@ impl EditorElement {
 
 impl SemanticEditor {
     pub(crate) fn gutter_width(&self, cx: &App) -> f32 {
-        let digits = self.snapshot(cx).len_lines().max(1).ilog10() + 1;
-        let font_id = cx
-            .text_system()
-            .resolve_font(&crate::typography::editor_font());
-        let digit_width = ('0'..='9')
-            .filter_map(|digit| {
-                cx.text_system()
-                    .advance(font_id, px(self.font_size_px()), digit)
-                    .ok()
-            })
-            .map(|advance| f32::from(advance.width))
-            .fold(0.0_f32, f32::max)
-            .max(1.0);
-        digits as f32 * digit_width + GUTTER_PADDING * 2.0
+        crate::typography::document_gutter_width(
+            self.snapshot(cx).len_lines(),
+            self.font_size_px(),
+            cx,
+        )
     }
 }
 

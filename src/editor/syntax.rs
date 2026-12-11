@@ -32,11 +32,7 @@ pub(super) use spans::semantic_spans;
 const MAX_CLASSIFICATION_BYTES: u64 = 4 * 1024;
 const CONTEXT_CHECKPOINT_LINES: u64 = 256;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Language {
-    Org,
-    Markdown,
-}
+use crate::document::DocumentFormat as Language;
 
 /// Revision-coherent Editor semantics shared by every Editor pane for a document.
 ///
@@ -366,10 +362,7 @@ impl EditorSyntaxService {
 }
 
 fn language(path: &Path) -> Language {
-    match crate::document::DocumentFormat::from_path(path) {
-        crate::document::DocumentFormat::Markdown => Language::Markdown,
-        crate::document::DocumentFormat::Org => Language::Org,
-    }
+    Language::from_path(path)
 }
 
 #[cfg(test)]

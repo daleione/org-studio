@@ -7,7 +7,7 @@ use std::{
 };
 
 const STORE_VERSION: u32 = 1;
-const MAX_RECENT_DOCUMENTS: usize = 10;
+pub(crate) const MAX_RECENT_DOCUMENTS: usize = 10;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RecentDocument {

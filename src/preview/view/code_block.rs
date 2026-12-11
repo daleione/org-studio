@@ -28,41 +28,7 @@ pub(super) fn render_code_row(
     } else {
         styled_code_runs(text.clone(), code_spans, style)
     };
-    let content = if let Some((display_row, interaction)) = selection_host {
-        let selection = reading_row_selection(interaction, display_row, text.len());
-        SelectableReadingText::new(
-            ("reading-code", display_row),
-            content,
-            interaction.panel.clone(),
-            display_row,
-            selection,
-        )
-        .with_search_ranges(if role.is_boundary() {
-            Vec::new()
-        } else {
-            interaction
-                .document
-                .display_map
-                .as_ref()
-                .map(|map| {
-                    let runs = map.runs(display_row);
-                    if runs.text == text {
-                        super::document::reading_search_ranges(
-                            &interaction.search_ranges,
-                            interaction.search_current,
-                            &runs.source_segments,
-                        )
-                    } else {
-                        Vec::new()
-                    }
-                })
-                .unwrap_or_default()
-        })
-        .with_row_bounds(interaction.row_bounds.clone())
-        .into_any_element()
-    } else {
-        content.into_any_element()
-    };
+    let content = code_text(text, content, role, selection_host);
     let background = if role.is_boundary() {
         rgb(palette.code_background).blend(rgb(palette.code_boundary_background).alpha(0.62))
     } else {
@@ -164,6 +130,246 @@ fn fence_metadata_ranges(source: &str) -> Option<(Range<usize>, Option<Range<usi
     let arguments = (arguments_start < trimmed.len())
         .then_some(leading + arguments_start..leading + trimmed.len());
     Some((language, arguments))
+}
+
+fn code_text(
+    text: SharedString,
+    content: StyledText,
+    role: CodeRowRole,
+    selection_host: Option<(usize, &ReadingInteraction)>,
+) -> gpui::AnyElement {
+    if let Some((display_row, interaction)) = selection_host {
+        let selection = reading_row_selection(interaction, display_row, text.len());
+        SelectableReadingText::new(
+            ("reading-code", display_row),
+            content,
+            interaction.panel.clone(),
+            display_row,
+            selection,
+        )
+        .with_search_ranges(if role.is_boundary() {
+            Vec::new()
+        } else {
+            interaction
+                .document
+                .display_map
+                .as_ref()
+                .map(|map| {
+                    let runs = map.runs(display_row);
+                    if runs.text == text {
+                        super::document::reading_search_ranges(
+                            &interaction.search_ranges,
+                            interaction.search_current,
+                            &runs.source_segments,
+                        )
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .unwrap_or_default()
+        })
+        .with_row_bounds(interaction.row_bounds.clone())
+        .into_any_element()
+    } else {
+        content.into_any_element()
+    }
+}
+
+pub(super) fn editor_code_row(
+    doc: &super::PreviewSnapshot,
+    index: usize,
+    lines: crate::preview::document::SourceCodeLines,
+    layout: RowLayout,
+    context: super::ReadingRowContext,
+    scroll_handles: &std::collections::HashMap<crate::preview::BlockId, gpui::ScrollHandle>,
+    interaction: Option<&ReadingInteraction>,
+) -> gpui::Div {
+    use crate::components::source_block as chrome;
+    use crate::typography::{FontRole, role_text};
+    let style = context.style;
+    let visual = doc.projection.rows.get(index).expect("projected code row");
+    let block = visual.code_block.as_ref().expect("projected code block");
+    let source = doc
+        .projection
+        .source_row(index)
+        .expect("code source")
+        .content
+        .range;
+    let accent = style.palette.meta;
+    let boundary = |range| {
+        let source = doc.text.copy_range(range);
+        div()
+            .w_full()
+            .min_h(px(layout.line_height))
+            .text_color(rgb(accent))
+            .child(role_text(
+                source.trim_end_matches(['\n', '\r']).to_owned(),
+                FontRole::Code,
+            ))
+    };
+    let copy = || {
+        let action_index = if doc.format == super::DocumentFormat::Markdown && lines.open.is_none()
+        {
+            index.saturating_sub(1)
+        } else {
+            index
+        };
+        let action = crate::preview::code_action(doc, action_index)?;
+        let host = interaction?.clone();
+        let feedback = host
+            .copy_feedback
+            .filter(|(r, _)| *r == action.target().source_range);
+        let button = div()
+            .id(("reading-copy-code", index))
+            .w(px(32.))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when_some(feedback, |e, (_, state)| {
+                e.child(match state {
+                    crate::preview::CopyFeedbackState::Succeeded => "✓",
+                    crate::preview::CopyFeedbackState::Failed => "!",
+                })
+            })
+            .when(feedback.is_none(), |e| {
+                e.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            chrome::paint_copy_symbol(
+                                window,
+                                bounds.center(),
+                                style.palette.foreground_dim,
+                            )
+                        },
+                    )
+                    .size_full(),
+                )
+            })
+            .on_click(move |_, window, cx| {
+                (host.dispatch)(action.clone(), host.panel.clone(), window, cx)
+            });
+        Some(button)
+    };
+    div()
+        .w_full()
+        .font_family(style.typography.code_family)
+        .text_size(px(layout.font_size))
+        .line_height(px(layout.line_height))
+        .when_some(lines.open, |e, range| {
+            let empty = visual
+                .code_body_at(source.start)
+                .is_some_and(|r| r.is_empty());
+            e.child(div().relative().child(boundary(range)).when(empty, |e| {
+                e.when_some(copy(), |e, b| {
+                    e.child(div().absolute().right_0().top_0().h_full().child(b))
+                })
+            }))
+        })
+        .when_some(lines.body, |e, body_line| {
+            let first = body_line.number == 1;
+            let last = body_line.is_last;
+            let runs = doc
+                .display_map
+                .as_ref()
+                .expect("code display map")
+                .runs(index);
+            let mut highlights: Vec<_> = runs
+                .code_spans
+                .iter()
+                .map(|span| {
+                    (
+                        span.start..span.end,
+                        super::styled_text::code_highlight_style(span.kind, style),
+                    )
+                })
+                .collect();
+            let colors = &crate::theme::current_theme().bracket_palette;
+            let mut brackets = visual.bracket_colors(doc.text.as_ref(), source).peekable();
+            if brackets.peek().is_some() {
+                highlights.extend(brackets.map(|(range, depth)| {
+                    (
+                        range,
+                        HighlightStyle {
+                            color: Some(rgb(colors[depth % colors.len()]).into()),
+                            ..Default::default()
+                        },
+                    )
+                }));
+                highlights.sort_unstable_by_key(|(span, _)| span.start);
+            }
+            let content =
+                crate::typography::styled_text(runs.text.clone(), FontRole::Code, highlights);
+            let text = code_text(
+                runs.text.clone(),
+                content,
+                CodeRowRole::Body,
+                interaction.map(|h| (index, h)),
+            );
+            let inset = chrome::SOURCE_GUTTER_INSET + chrome::SOURCE_GUTTER_WIDTH;
+            let button_width = if first { 32. } else { 0. };
+            let columns = visual
+                .code_width_columns(doc.text.as_ref(), source.start)
+                .unwrap_or_default();
+            let width = columns as f32 * layout.font_size * 0.61 + chrome::SOURCE_TEXT_PADDING;
+            let overflow = width > context.available_width - inset - 32.;
+            let text = div()
+                .flex_none()
+                .pl(px(chrome::SOURCE_TEXT_PADDING))
+                .child(text)
+                .when(overflow, |e| e.w(px(width + 32. - button_width)));
+            e.child(
+                div()
+                    .relative()
+                    .h(px(layout.line_height))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .child(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                window.paint_quad(chrome::block_frame(
+                                    bounds, accent, first, last, false,
+                                ));
+                                if let Some(gutter) =
+                                    chrome::gutter_frame(bounds, accent, first, last)
+                                {
+                                    window.paint_quad(gutter);
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(inset))
+                            .text_center()
+                            .text_color(chrome::number_ink(accent))
+                            .text_size(px(layout.font_size * chrome::SOURCE_LINE_NUMBER_FONT_SCALE))
+                            .child(body_line.number.to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(rgb(style.palette.code_foreground))
+                            .child(super::scroll_block_row(
+                                text,
+                                index,
+                                overflow,
+                                scroll_handles.get(&block.owner),
+                            )),
+                    )
+                    .when(first, |e| e.when_some(copy(), |e, b| e.child(b))),
+            )
+        })
+        .when_some(lines.close, |e, range| e.child(boundary(range)))
 }
 
 #[cfg(test)]

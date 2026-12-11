@@ -390,6 +390,69 @@ fn json_reading_rows_distinguish_multiline_keys_from_array_strings() {
 }
 
 #[test]
+fn editor_code_blocks_keep_source_fences_outside_numbered_body_rows() {
+    for (path, open, close) in [
+        ("sample.org", "#+begin_src rust", "#+end_src"),
+        ("sample.md", "~~~rust", "~~~"),
+    ] {
+        for body in ["", "let answer = 42;\n", "let x = 1;\n\nlet y = 2;\n"] {
+            let source = format!("{open}\n{body}{close}\n");
+            let doc = loaded_document(path, &source).into_preview();
+            let mut rendered = Vec::new();
+            for i in 0..doc.projection.rows.len() {
+                let Some(row) = doc.source_code_lines(i) else {
+                    continue;
+                };
+                if let Some(r) = row.open {
+                    rendered.push(doc.text.copy_range(r).trim_end().to_owned());
+                }
+                if let Some(line) = row.body {
+                    assert_eq!(line.is_last, line.number as usize == body.lines().count());
+                    rendered.push(line.number.to_string());
+                }
+                if let Some(r) = row.close {
+                    rendered.push(doc.text.copy_range(r).trim_end().to_owned());
+                }
+            }
+            let mut expected = vec![open.to_owned()];
+            expected.extend((1..=body.lines().count()).map(|i| i.to_string()));
+            expected.push(close.to_owned());
+            assert_eq!(rendered, expected, "{path}: {source:?}");
+        }
+    }
+}
+
+#[test]
+fn editor_code_blocks_color_json_pairs_across_lines_and_ignore_string_brackets() {
+    for (path, open, close) in [
+        ("sample.org", "#+begin_src json", "#+end_src"),
+        ("sample.md", "```json", "```"),
+    ] {
+        let source = format!("{open}\n{{\n  \"items\": [\"[x]\", 5]\n}}\n{close}\n");
+        let doc = loaded_document(path, &source).into_preview();
+        let mut brackets = Vec::new();
+        for (i, row) in doc.projection.rows.iter().enumerate() {
+            if doc
+                .source_code_lines(i)
+                .is_some_and(|lines| lines.body.is_some())
+            {
+                let range = doc.projection.source_row(i).unwrap().content.range;
+                let line = doc.text.copy_range(range);
+                brackets.extend(
+                    row.bracket_colors(doc.text.as_ref(), range)
+                        .map(|(range, depth)| (line.as_bytes()[range.start], depth)),
+                );
+            }
+        }
+        assert_eq!(
+            brackets,
+            [(b'{', 0), (b'[', 1), (b']', 1), (b'}', 0)],
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn ordinary_org_source_block_keeps_its_physical_code_rows() {
     use super::projection::VisualRowKind;
 

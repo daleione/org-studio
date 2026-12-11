@@ -1,15 +1,19 @@
 //! System controls and file artwork, cached by their actual raster size and style.
 //! Callers select a semantic icon, never a glyph, font, or asset path.
 
+#[cfg(not(target_os = "ios"))]
 mod file;
+#[cfg(not(target_os = "ios"))]
 pub(crate) use file::file_icon;
 
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use gpui::{AnyElement, ObjectFit, Pixels, RenderImage, Window, img, prelude::*};
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{NSImage, NSImageSymbolConfiguration};
 use objc2_foundation::NSString;
 
+#[cfg(not(target_os = "ios"))]
 use crate::file_manager::EntryKind;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -66,6 +70,7 @@ impl Icon {
         }
     }
 
+    #[cfg(not(target_os = "ios"))]
     fn for_file(kind: EntryKind) -> Self {
         match kind {
             EntryKind::Parent => Self::ArrowUp,
@@ -89,6 +94,7 @@ impl Icon {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum ImageKey {
     System(Icon, u16, u32),
+    #[cfg(not(target_os = "ios"))]
     File(file::Artwork, u16, bool),
 }
 
@@ -134,6 +140,24 @@ pub(crate) fn icon(symbol: Icon, size: Pixels, color: u32, window: &Window) -> A
 }
 
 fn render_symbol(symbol: Icon, size: u16, color: u32) -> Arc<RenderImage> {
+    let bytes = symbol_bytes(symbol, size);
+    let mut pixels = image::load_from_memory(&bytes)
+        .expect("system symbol rasterization")
+        .into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        // RenderImage uploads BGRA pixels. AppKit/image decode yields RGBA;
+        // tint in upload order so the system blue accent stays blue.
+        pixel.0[0] = color as u8;
+        pixel.0[1] = (color >> 8) as u8;
+        pixel.0[2] = (color >> 16) as u8;
+    }
+    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+        pixels
+    )]))
+}
+
+#[cfg(target_os = "macos")]
+fn symbol_bytes(symbol: Icon, size: u16) -> Vec<u8> {
     let name = NSString::from_str(symbol.symbol());
     let original = NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, None)
         .or_else(|| {
@@ -155,19 +179,23 @@ fn render_symbol(symbol: Icon, size: u16, color: u32) -> Arc<RenderImage> {
     let data = image
         .TIFFRepresentation()
         .expect("system symbol rasterization");
-    let mut pixels = image::load_from_memory(&data.to_vec())
-        .expect("AppKit TIFF image")
-        .into_rgba8();
-    for pixel in pixels.pixels_mut() {
-        // RenderImage uploads BGRA pixels. AppKit/image decode yields RGBA;
-        // tint in upload order so the system blue accent stays blue.
-        pixel.0[0] = color as u8;
-        pixel.0[1] = (color >> 8) as u8;
-        pixel.0[2] = (color >> 16) as u8;
+    data.to_vec()
+}
+
+#[cfg(target_os = "ios")]
+fn symbol_bytes(symbol: Icon, size: u16) -> Vec<u8> {
+    use objc2::rc::Retained;
+    use objc2_foundation::NSData;
+
+    unsafe extern "C" {
+        fn OrgSymbolPNG(name: &NSString, size: u16) -> *mut NSData;
     }
-    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
-        pixels
-    )]))
+
+    let name = NSString::from_str(symbol.symbol());
+    // UIKit returns a retained NSData.
+    let data =
+        unsafe { Retained::from_raw(OrgSymbolPNG(&name, size)) }.expect("UIKit rendered symbol");
+    data.to_vec()
 }
 
 #[cfg(test)]

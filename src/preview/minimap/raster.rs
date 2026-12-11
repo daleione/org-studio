@@ -130,8 +130,29 @@ impl RasterTileCache {
 pub(crate) struct RasterTilePaint {
     pub(crate) image: Arc<RenderImage>,
     pub(crate) y: f32,
-    pub(crate) width: f32,
-    pub(crate) height: f32,
+    pub(crate) raster_scale: f32,
+}
+
+impl RasterTilePaint {
+    /// Move cached glyphs by whole device pixels. Rounding the two vertical
+    /// edges independently makes the texture alternate between two heights.
+    /// A retained tile keeps its logical size when the window changes displays.
+    pub(super) fn bounds(
+        &self,
+        origin: gpui::Point<gpui::Pixels>,
+        display_scale: f32,
+    ) -> gpui::Bounds<gpui::Pixels> {
+        use gpui::{Bounds, point, px, size};
+        let snap = |p: gpui::Pixels| px((f32::from(p) * display_scale).round() / display_scale);
+        let pixels = self.image.size(0);
+        Bounds::new(
+            point(snap(origin.x), snap(origin.y + px(self.y))),
+            size(
+                px(pixels.width.0 as f32 / self.raster_scale),
+                px(pixels.height.0 as f32 / self.raster_scale),
+            ),
+        )
+    }
 }
 
 pub(crate) struct RasterizedTile {

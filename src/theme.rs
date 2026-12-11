@@ -23,6 +23,13 @@ impl JsonPalette {
     }
 }
 
+/// Stroke opacity for native ruled document tables, across editor and reader.
+pub(crate) mod table_ink {
+    pub const COLUMN: f32 = 0.26;
+    pub const EDGE: f32 = 0.68;
+    pub const HEADER: f32 = 0.40;
+    pub const BODY: f32 = 0.14;
+}
 #[derive(Clone, Copy)]
 pub struct Theme {
     pub(crate) json: JsonPalette,

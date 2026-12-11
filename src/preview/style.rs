@@ -166,6 +166,7 @@ pub(crate) enum RowStyleKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PreviewStyle {
     pub id: PreviewStyleId,
+    pub(crate) uses_editor_style: bool,
     pub(crate) name_zh: &'static str,
     pub(crate) name_en: &'static str,
     pub(crate) palette: PreviewPalette,
@@ -247,7 +248,30 @@ impl PreviewStyle {
             value.to_bits().hash(&mut hasher);
         }
         self.variants.hash(&mut hasher);
+        self.uses_editor_style.hash(&mut hasher);
         hasher.finish()
+    }
+
+    pub(crate) fn heading_weight(
+        self,
+        format: crate::document::DocumentFormat,
+        level: u8,
+    ) -> gpui::FontWeight {
+        if self.uses_editor_style {
+            crate::typography::BlockMetrics::heading(format, level).font_weight
+        } else if level <= 2 {
+            gpui::FontWeight::SEMIBOLD
+        } else {
+            gpui::FontWeight::MEDIUM
+        }
+    }
+
+    pub(super) fn org_metadata_font(self) -> &'static str {
+        if self.uses_editor_style {
+            self.typography.code_family
+        } else {
+            "Menlo"
+        }
     }
 
     pub(crate) fn row_layout(self, kind: RowStyleKind) -> RowLayout {
@@ -371,6 +395,7 @@ impl PreviewStyle {
 
 const BASE_STYLE: PreviewStyle = PreviewStyle {
     id: PreviewStyleId::Base,
+    uses_editor_style: false,
     name_zh: "基础",
     name_en: "Base",
     palette: PreviewPalette {
@@ -448,6 +473,7 @@ const BASE_STYLE: PreviewStyle = PreviewStyle {
 
 const WARM_CLAY_STYLE: PreviewStyle = PreviewStyle {
     id: PreviewStyleId::WarmClay,
+    uses_editor_style: false,
     name_zh: "暖陶",
     name_en: "Warm Clay",
     palette: PreviewPalette {
@@ -644,6 +670,47 @@ impl PreviewStyle {
         }
         self
     }
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn editor_reading_style() -> PreviewStyle {
+    let mut style = *preview_style(PreviewStyleId::Base);
+    let theme = crate::theme::current_theme();
+    style.uses_editor_style = true;
+    style.spacing.horizontal_padding = 20.;
+    style.palette.background = theme.editor_background;
+    style.palette.border_strong = theme.accent_border;
+    style.variants.code_block = CodeBlockVariant::Card;
+    style.palette.json = theme.json;
+    style.palette.heading = theme.heading;
+    style.palette.foreground = theme.foreground;
+    style.palette.foreground_dim = theme.foreground_dim;
+    style.palette.link = theme.link;
+    style.palette.inline_code = theme.inline_code;
+    style.palette.inline_code_background = theme.inline_code_background;
+    style.palette.code_background = theme.code_background;
+    style.palette.code_boundary_background = theme.code_boundary_background;
+    style.palette.code_block_accent = theme.code_block_accent;
+    style.palette.code_boundary = theme.code_boundary;
+    style.palette.code_foreground = theme.code_foreground;
+    style.palette.quote = theme.quote;
+    style.palette.meta = theme.meta;
+    style.palette.date = theme.date;
+    style.palette.keyword = theme.keyword;
+    style.palette.string = theme.string;
+    style.palette.comment = theme.comment;
+    style.palette.type_name = theme.type_name;
+    style.palette.function = theme.function;
+    style.palette.constant = theme.constant;
+    style.palette.number = theme.number;
+    style.palette.variable = theme.variable;
+    style.palette.operator = theme.operator;
+    style.palette.attribute = theme.attribute;
+    style.palette.border = theme.border;
+    style.palette.accent = theme.accent;
+    style.palette.surface = theme.surface;
+    style.palette.hover = theme.hover;
+    style
 }
 
 pub(crate) fn preview_style(id: PreviewStyleId) -> &'static PreviewStyle {

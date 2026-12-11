@@ -41,6 +41,7 @@ const TABLE_FRAME_WIDTH_PX: f32 = 2.0;
 
 #[derive(Clone, Debug)]
 struct TableRenderProjection {
+    row_count: usize,
     group_id: BlockId,
     format: DocumentFormat,
     header: source_table::TableHeader,
@@ -484,6 +485,7 @@ impl TableColumnSpec {
 pub(crate) fn test_table_projection() -> TableRowProjection {
     TableRowProjection {
         table: Arc::new(TableRenderProjection {
+            row_count: 1,
             group_id: 0,
             format: DocumentFormat::Org,
             header: Default::default(),
@@ -671,6 +673,7 @@ fn project_table_rows(
     let mut alignments = alignments.unwrap_or_default();
     alignments.resize(widths.len(), Alignment::Left);
     let table = Arc::new(TableRenderProjection {
+        row_count: parsed.len(),
         group_id,
         format,
         header: source_table::TableHeader::from_separators(
@@ -710,8 +713,17 @@ pub(crate) fn render_table_row(
     interaction: Option<&ReadingInteraction>,
 ) -> Div {
     let palette = style.palette;
+    let ruled = style.uses_editor_style;
+    let last = projection.index + 1 == projection.table.row_count;
+    use crate::theme::table_ink;
     let horizontal_rules = style.variants.table == super::style::TableVariant::HorizontalRules;
     if projection.separator {
+        if ruled {
+            return div()
+                .w_full()
+                .h(px(1.))
+                .bg(rgb(palette.accent).alpha(table_ink::HEADER));
+        }
         return div()
             .w_full()
             .h(px(if horizontal_rules { 1.0 } else { 2.0 }))
@@ -802,7 +814,11 @@ pub(crate) fn render_table_row(
                 .flex_col()
                 .items_start()
                 .when(right_rule, |element| {
-                    element.border_r_1().border_color(rgb(palette.border))
+                    element.border_r_1().border_color(if ruled {
+                        rgb(palette.accent).alpha(table_ink::COLUMN)
+                    } else {
+                        rgb(palette.border)
+                    })
                 })
                 .child(content)
                 .into_any(),
@@ -814,7 +830,7 @@ pub(crate) fn render_table_row(
         .flex_none()
         .flex()
         .items_stretch()
-        .when(!horizontal_rules, |element| {
+        .when(!horizontal_rules && !ruled, |element| {
             element.border_l_1().border_r_1()
         })
         .border_b_1()
@@ -824,7 +840,22 @@ pub(crate) fn render_table_row(
         } else {
             palette.border
         }))
-        .when(projection.is_header(), |element| {
+        .when(ruled, |e| {
+            e.border_b(px(if last {
+                2.
+            } else if projection.is_header() {
+                0.
+            } else {
+                1.
+            }))
+            .when(projection.is_first(), |e| e.border_t_2())
+            .border_color(if last || projection.is_first() {
+                rgb(palette.accent).alpha(table_ink::EDGE)
+            } else {
+                rgb(palette.foreground).alpha(table_ink::BODY)
+            })
+        })
+        .when(projection.is_header() && !ruled, |element| {
             element
                 .bg(rgb(palette.surface))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -834,43 +865,26 @@ pub(crate) fn render_table_row(
         })
         .text_size(px(style.typography.relative_size(1.0, 12.0) * zoom))
         .line_height(px(style.typography.relative_line_height(3.0, 18.0) * zoom))
-        .text_color(rgb(palette.foreground))
+        .text_color(rgb(if ruled && projection.is_header() {
+            palette.accent
+        } else {
+            palette.foreground
+        }))
         .children(elements);
-    let scroller = div()
-        .w_full()
-        .id(("reading-table-row", row_id))
-        .when(layout.overflow, |element| {
-            element.overflow_x_scroll().restrict_scroll_to_axis()
-        })
-        .when_some(
-            layout.overflow.then_some(horizontal_scroll).flatten(),
-            |element, handle| element.track_scroll(handle),
-        )
-        .when(!layout.overflow, |element| element.overflow_hidden())
-        .child(table);
-    div()
-        .w_full()
-        .when(layout.overflow, |row| {
-            row.on_scroll(|event, _, cx| {
-                let delta = event.delta.pixel_delta(px(16.));
-                if delta.x.abs() > delta.y.abs() {
-                    cx.stop_propagation();
-                }
-            })
-        })
-        .child(scroller)
+    super::view::scroll_block_row(table, row_id, layout.overflow, horizontal_scroll)
 }
 
 /// Resolve against GPUI's measured list after prepaint, including wheel and minimap scrolls.
 pub(super) fn sticky_header(
     state: &super::ReadingRenderState,
     available_width: f32,
+    gutter: f32,
     style: super::PreviewStyle,
 ) -> impl IntoElement + use<> {
     let list = state.list_state.clone();
     let visible = state.visible_rows.clone();
     let doc = state.document.clone();
-    let handles = state.table_scroll_handles.clone();
+    let handles = state.block_scroll_handles.clone();
     let zoom = state.zoom;
     gpui::canvas(
         move |viewport, window, cx| {
@@ -926,7 +940,8 @@ pub(super) fn sticky_header(
                 .min((viewport.size.width - px(style.spacing.horizontal_padding)).max(px(0.)));
             crate::components::sticky_table_header::StickyTableHeader::prepare(
                 viewport,
-                viewport.center().x - width * 0.5..viewport.center().x + width * 0.5,
+                viewport.center().x + px(gutter * 0.5) - width * 0.5
+                    ..viewport.center().x + px(gutter * 0.5) + width * 0.5,
                 bottom,
                 header,
                 None,

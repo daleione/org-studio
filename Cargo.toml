@@ -4,8 +4,11 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
-description = "A native macOS studio for Org mode and Markdown"
+description = "A native Org and Markdown studio for macOS with an iOS reader"
 license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+typstuml = { git = "https://github.com/daleione/typstuml", rev = "8d5c2f2303d707cf0994c97f3a11553e710292ca", default-features = false }
 
 [features]
 benchmarks = []
@@ -29,7 +32,6 @@ required-features = ["visual-check"]
 
 [dependencies]
 # Native UI and platform backend
-accesskit = "0.24"
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit"] }
 
@@ -47,8 +49,6 @@ unicode-width = "0.2"
 tempfile = "3"
 url = "2"
 percent-encoding = "2"
-sqlx = { version = "0.8.6", default-features = false, features = ["mysql", "runtime-tokio", "tls-rustls-ring-native-roots"] }
-tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 # Syntax highlighting (engine + language grammars)
@@ -70,10 +70,9 @@ typst = "=0.15.0"
 typst-assets = { version = "=0.15.0", features = ["fonts"] }
 typst-kit = { version = "=0.15.0", default-features = false, features = ["scan-fonts"] }
 typst-layout = "=0.15.0"
-typst-pdf = "=0.15.0"
 typst-render = "=0.15.0"
 typst-svg = "=0.15.0"
-typstuml = { git = "https://github.com/daleione/typstuml", rev = "3efe4dea81a2db93aa5534b2e8b382bb31f9dbdf", default-features = false, features = ["embed-typst"] }
+typstuml = { workspace = true, features = ["embed-typst"] }
 
 # Text shaping and fonts
 cosmic-text = { version = "0.19", features = ["monospace_fallback", "shape-run-cache"] }
@@ -81,14 +80,9 @@ fontdb = "0.23"
 sys-locale = "0.3.2"
 
 # Files, system and media
-git2 = { version = "0.21.0", default-features = false }
 image = "0.25.10"
-icu_collator = "2.3.1"
-icu_locale_core = "2.3"
 mime_guess = "2"
-notify = "8"
 rustix = { version = "1.1", features = ["fs", "process"] }
-trash = { git = "https://github.com/zed-industries/trash-rs", rev = "41c6c800d884a89351f3b8856d12894cccee261d" }
 
 # Shared infrastructure (serialization, async, profiling)
 async-channel = "2"
@@ -103,6 +97,35 @@ block2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibility", "NSAppearance", "NSColor", "NSColorSpace", "NSFontDescriptor", "NSImage", "NSImageRep", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSData", "NSString", "NSGeometry", "NSNotification", "NSOperation", "NSURL"] }
 
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+accesskit = "0.24"
+sqlx = { version = "0.8.6", default-features = false, features = ["mysql", "runtime-tokio", "tls-rustls-ring-native-roots"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
+typst-pdf = "=0.15.0"
+typstuml = { workspace = true, features = ["pdf"] }
+git2 = { version = "0.21.0", default-features = false }
+icu_collator = "2.3.1"
+icu_locale_core = "2.3"
+notify = "8"
+trash = { git = "https://github.com/zed-industries/trash-rs", rev = "41c6c800d884a89351f3b8856d12894cccee261d" }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+futures-channel = "0.3"
+gpui_platform_ios = "0.3"
+raw-window-handle = "0.6"
+gpui_platform = { version = "0.3", features = ["runtime_shaders"] }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSString"] }
+
+[build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 gpui = { version = "0.3", features = ["test-support"] }
 syn = { version = "2", features = ["full", "visit"] }
+
+[profile.ios]
+inherits = "dev"
+debug = 0
+incremental = false

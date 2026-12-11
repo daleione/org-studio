@@ -53,6 +53,12 @@ impl PreparedMinimapFrame {
         }
     }
 
+    pub(super) fn same_visible_rows(&self, other: &Self) -> bool {
+        self.generation.document_generation == other.generation.document_generation
+            && self.generation.layout.document_revision == other.generation.layout.document_revision
+            && self.generation.rows_signature == other.generation.rows_signature
+    }
+
     #[cfg(test)]
     pub(super) fn uses_geometry(&self, document_generation: u64, index: &MinimapLineIndex) -> bool {
         self.generation == GeometryGeneration::new(document_generation, index)

@@ -1,6 +1,5 @@
 use crate::motion::FoldDirection;
 
-mod brackets;
 mod commands;
 mod element;
 mod fold_frame;
@@ -133,7 +132,7 @@ pub(crate) struct ActivateReadOnlyLine {
     pub(crate) line: u64,
 }
 
-const LINE_HEIGHT: f32 = 22.0;
+use crate::typography::DOCUMENT_LINE_HEIGHT as LINE_HEIGHT;
 
 pub fn init(cx: &mut App) {
     crate::components::timestamp_picker::init(cx);

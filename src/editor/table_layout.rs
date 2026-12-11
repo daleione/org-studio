@@ -11,6 +11,7 @@ use super::{
 use crate::document::TextProjection;
 use crate::document::{Bias, DocumentFormat};
 use crate::org_semantic::display::{InlineDisplayContext, OrgDisplayOptions, project_inline};
+use crate::theme::table_ink;
 
 mod metrics;
 mod shaper;
@@ -27,7 +28,7 @@ impl TableRuleInk {
     pub(super) fn resolve(self, accent: u32, foreground: u32) -> (u32, f32) {
         match self {
             Self::Accent(opacity) => (accent, opacity),
-            Self::BodyDivider => (foreground, 0.14),
+            Self::BodyDivider => (foreground, table_ink::BODY),
         }
     }
 }
@@ -70,10 +71,22 @@ impl RuledTableRow {
             emit(Bounds::new(point(x, y), gpui::size(width, height)), ink);
         };
         for x in centers {
-            line(x - px(0.5), top, px(1.), height, TableRuleInk::Accent(0.26));
+            line(
+                x - px(0.5),
+                top,
+                px(1.),
+                height,
+                TableRuleInk::Accent(table_ink::COLUMN),
+            );
         }
         if self.first {
-            line(left, top, right - left, edge, TableRuleInk::Accent(0.68));
+            line(
+                left,
+                top,
+                right - left,
+                edge,
+                TableRuleInk::Accent(table_ink::EDGE),
+            );
         }
         if self.kind == TableRowKind::Separator {
             let band = Self::separator_band(line_height);
@@ -82,7 +95,7 @@ impl RuledTableRow {
                 origin.y + band.start,
                 right - left,
                 band.end - band.start,
-                TableRuleInk::Accent(0.40),
+                TableRuleInk::Accent(table_ink::HEADER),
             );
         }
         if matches!(self.kind, TableRowKind::Body { follows_body: true }) {
@@ -105,7 +118,7 @@ impl RuledTableRow {
                 extent.end - edge,
                 right - left,
                 edge,
-                TableRuleInk::Accent(0.68),
+                TableRuleInk::Accent(table_ink::EDGE),
             );
         }
     }

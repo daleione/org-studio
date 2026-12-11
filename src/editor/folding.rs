@@ -322,7 +322,7 @@ impl EditorFoldState {
     pub(super) fn with_brackets<T>(
         &self,
         line: u64,
-        f: impl FnOnce(super::brackets::BracketSyntax<'_>) -> T,
+        f: impl FnOnce(crate::syntax_highlighting::brackets::BracketSyntax<'_>) -> T,
     ) -> Option<T> {
         self.with_json_tree(line, |tree| tree.brackets().map(f))
     }

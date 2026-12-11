@@ -1,6 +1,6 @@
 * Org Studio
 
-A native macOS studio for Org mode and Markdown
+A native macOS studio for Org mode and Markdown, with a read-only iOS app.
 
 Org Studio opens your Org and Markdown files and gives plain text the three
 things it usually lacks: *a fast editor*, *a beautiful reading view* and *a home
@@ -36,6 +36,18 @@ for your tasks*. Native, GPU-rendered, written in Rust.
 - *Keyboard-first.* Emacs-style prefixes (~C-x C-s~, ~C-c C-c~, ~C-c a~) next to
   macOS shortcuts (=⌘1= / =⌘2= / =⌘3=, =⌘B=, =⌥⌘M=), and several documents in one
   window with save review and external-change handling.
+
+** iPhone and iPad reader
+
+Tap *Open file* to import a copy of an Org or Markdown document from Files.
+Swipe to scroll and tap a heading to fold or expand it. Documents can also be
+opened in Org Studio from another app.
+
+On an Apple silicon Mac with Xcode and Rust installed, run
+=rustup target add aarch64-apple-ios-sim aarch64-apple-ios= and open
+=ios/OrgStudio.xcodeproj=. Select the =OrgStudio= scheme and an iPhone or iPad
+simulator, then press Run. For a physical device, select your development team
+in Signing & Capabilities.
 
 ** Command mode
 

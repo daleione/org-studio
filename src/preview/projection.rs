@@ -101,13 +101,89 @@ pub(crate) struct VisualRow {
 
 #[derive(Debug)]
 pub(crate) struct ReadingCodeBlock {
-    owner: BlockId,
+    pub(crate) owner: BlockId,
     body: ByteRange,
+    columns: std::sync::OnceLock<usize>,
+    brackets: std::sync::OnceLock<Vec<(ByteRange, usize)>>,
     pub(crate) language: Option<Arc<str>>,
     pub(crate) highlights: crate::syntax_highlighting::CodeBlockHighlights,
 }
 
 impl VisualRow {
+    pub(crate) fn is_prose(&self) -> bool {
+        matches!(
+            self.kind,
+            VisualRowKind::Text
+                | VisualRowKind::Quote
+                | VisualRowKind::List(_)
+                | VisualRowKind::Blank
+        )
+    }
+    pub(crate) fn code_width_columns(
+        &self,
+        text: &dyn crate::document::TextSnapshot,
+        start: crate::document::ByteOffset,
+    ) -> Option<usize> {
+        let block = self.code_block.as_ref()?;
+        let body = self.code_body_at(start)?;
+        Some(*block.columns.get_or_init(|| {
+            text.copy_range(body)
+                .lines()
+                .map(|line| {
+                    line.split('\t').enumerate().fold(0, |column, (i, part)| {
+                        (if i == 0 { column } else { (column / 4 + 1) * 4 })
+                            + unicode_width::UnicodeWidthStr::width(part)
+                    })
+                })
+                .max()
+                .unwrap_or_default()
+        }))
+    }
+    pub(super) fn bracket_colors(
+        &self,
+        text: &dyn TextSnapshot,
+        source: ByteRange,
+    ) -> impl Iterator<Item = (Range<usize>, usize)> + '_ {
+        let body = self.code_body_at(source.start).unwrap_or_default();
+        let start = source.start.0.saturating_sub(body.start.0);
+        let end = start + source.len();
+        let tokens = self
+            .code_block
+            .as_ref()
+            .filter(|block| {
+                block
+                    .language
+                    .as_deref()
+                    .is_some_and(|l| l.trim().eq_ignore_ascii_case("json"))
+            })
+            .map(|block| {
+                block
+                    .brackets
+                    .get_or_init(|| {
+                        let mut parser = tree_sitter::Parser::new();
+                        parser
+                            .set_language(&tree_sitter_json::LANGUAGE.into())
+                            .expect("compatible JSON grammar");
+                        if body.len() > u32::MAX as u64 {
+                            return Vec::new();
+                        }
+                        parser
+                            .parse(text.copy_range(body), None)
+                            .map_or_else(Vec::new, |tree| {
+                                crate::syntax_highlighting::brackets::BracketSyntax::json(&tree)
+                                    .in_range(ByteRange::new(0, body.len()))
+                            })
+                    })
+                    .as_slice()
+            })
+            .unwrap_or_default();
+        let lo = tokens.partition_point(|(r, _)| r.end.0 <= start);
+        tokens[lo..]
+            .iter()
+            .take_while(move |(r, _)| r.end.0 <= end)
+            .map(move |(r, d)| ((r.start.0 - start) as usize..(r.end.0 - start) as usize, *d))
+    }
+
     pub(crate) fn code_language(&self) -> Option<&str> {
         self.code_block.as_ref()?.language.as_deref()
     }
@@ -1010,6 +1086,8 @@ fn reading_code_block(
         }
     };
     Some(ReadingCodeBlock {
+        columns: Default::default(),
+        brackets: Default::default(),
         owner,
         body,
         language: language.map(Arc::from),
@@ -1306,6 +1384,8 @@ mod tests {
             .map(|index| row(index, Revision(0)))
             .collect::<Vec<_>>();
         original[2].code_block = Some(Arc::new(ReadingCodeBlock {
+            columns: Default::default(),
+            brackets: Default::default(),
             owner: original[2].block_id,
             body: ByteRange::new(20, 25),
             language: Some(Arc::from("json")),

@@ -1240,14 +1240,13 @@ impl WorkspaceWindow {
                 panel.render_state(),
                 panel_entity.clone(),
                 ReadingRenderOptions {
-                    minimap_visible: self.minimap_visible,
-                    minimap_reveal: render.minimap_reveal,
+                    gutter_width: 0.,
+                    capabilities: crate::preview::ReadingCapabilities {
+                        edit_document: true,
+                        open_image: true,
+                        follow_link: None,
+                    },
                     pane_width: render.width,
-                    minimap_width: render.minimap_width,
-                    minimap_resize_preview: self.minimap_resize_preview,
-                    minimap_thumb_visibility: self.minimap_thumb_visibility,
-                    generation: self.generation,
-                    opened_at: self.opened_at.unwrap_or_else(Instant::now),
                     style: *preview_style(self.reading_style),
                     dispatch_action: {
                         let workspace = entity.clone();
@@ -1257,14 +1256,23 @@ impl WorkspaceWindow {
                             });
                         })
                     },
-                    change_minimap_width: {
-                        let workspace = entity;
-                        Arc::new(move |change, cx| {
-                            workspace.update(cx, |workspace, cx| {
-                                workspace.change_minimap_width(change, cx);
-                            });
-                        })
-                    },
+                    minimap: Some(crate::preview::ReadingMinimapOptions {
+                        visible: self.minimap_visible,
+                        reveal: render.minimap_reveal,
+                        width: render.minimap_width,
+                        resize_preview: self.minimap_resize_preview,
+                        thumb_visibility: self.minimap_thumb_visibility,
+                        generation: self.generation,
+                        opened_at: self.opened_at.unwrap_or_else(Instant::now),
+                        change_minimap_width: {
+                            let workspace = entity;
+                            Arc::new(move |change, cx| {
+                                workspace.update(cx, |workspace, cx| {
+                                    workspace.change_minimap_width(change, cx);
+                                });
+                            })
+                        },
+                    }),
                 },
             ),
         ))

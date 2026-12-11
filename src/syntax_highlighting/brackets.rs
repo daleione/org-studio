@@ -3,14 +3,14 @@ use crate::document::{ByteOffset, ByteRange};
 use tree_sitter::{Node, Tree};
 
 #[derive(Clone, Copy)]
-pub(super) struct BracketRule {
+pub(crate) struct BracketRule {
     pub container: &'static str,
     pub open: &'static str,
     pub close: &'static str,
 }
 
 impl BracketRule {
-    pub(super) fn pair(self, node: Node<'_>) -> Option<[ByteRange; 2]> {
+    pub(crate) fn pair(self, node: Node<'_>) -> Option<[ByteRange; 2]> {
         let open = node.child(0)?;
         let close = node.child(node.child_count().checked_sub(1)? as u32)?;
         (open.kind() == self.open
@@ -24,20 +24,37 @@ impl BracketRule {
     }
 }
 
-pub(super) struct BracketSyntax<'a> {
+pub(crate) struct BracketSyntax<'a> {
     pub tree: &'a Tree,
     pub rules: &'static [BracketRule],
 }
 
-impl BracketSyntax<'_> {
-    pub(super) fn rule(&self, node: Node<'_>) -> Option<BracketRule> {
+const RULES: &[BracketRule] = &[
+    BracketRule {
+        container: "object",
+        open: "{",
+        close: "}",
+    },
+    BracketRule {
+        container: "array",
+        open: "[",
+        close: "]",
+    },
+];
+
+impl<'a> BracketSyntax<'a> {
+    pub(crate) fn json(tree: &'a Tree) -> Self {
+        Self { tree, rules: RULES }
+    }
+
+    pub(crate) fn rule(&self, node: Node<'_>) -> Option<BracketRule> {
         self.rules
             .iter()
             .copied()
             .find(|r| r.container == node.kind())
     }
 
-    pub(super) fn pair_at(&self, byte: ByteOffset) -> Option<[ByteRange; 2]> {
+    pub(crate) fn pair_at(&self, byte: ByteOffset) -> Option<[ByteRange; 2]> {
         let pos = usize::try_from(byte.0).ok()?;
         let token = self
             .tree
@@ -52,7 +69,7 @@ impl BracketSyntax<'_> {
 
     /// Seek into the requested range, counting structural ancestors even when
     /// both endpoints of an outer pair are off screen. Avoid recursion on user input.
-    pub(super) fn in_range(&self, range: ByteRange) -> Vec<(ByteRange, usize)> {
+    pub(crate) fn in_range(&self, range: ByteRange) -> Vec<(ByteRange, usize)> {
         let mut tokens = Vec::new();
         let mut cursor = self.tree.walk();
         let mut depth = 0;

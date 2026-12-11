@@ -15,6 +15,7 @@ pub(super) fn render(
         ));
     }
     match format {
+        #[cfg(not(target_os = "ios"))]
         OutputFormat::Pdf => typst_pdf::pdf(document, &typst_pdf::PdfOptions::default())
             .map(|bytes| vec![bytes])
             .map_err(|errors| {

@@ -7,7 +7,9 @@ mod action;
 mod display_map;
 mod document;
 mod inline_layout;
+#[cfg(not(target_os = "ios"))]
 mod input;
+#[cfg(not(target_os = "ios"))]
 pub(crate) use input::file_tree_bindings;
 pub(crate) mod layout;
 mod loading;
@@ -28,6 +30,7 @@ pub use document::{
     DerivedEvent, InitialDocumentLoad, LoadMetrics, LoadedDocument, PreviewSnapshot,
     preload_initial_document,
 };
+#[cfg(not(target_os = "ios"))]
 pub(crate) use input::*;
 pub(crate) use loading::{
     ImageSizing, clamp_image_width, derive_preview_incremental, fitted_image_size,
@@ -38,7 +41,9 @@ pub use loading::{
     load_document, load_document_profiled, load_document_profiled_without_display_map,
 };
 use view::code_highlight_style;
-pub(crate) use view::{ReadingRenderOptions, render_reading_document};
+pub(crate) use view::{
+    ReadingCapabilities, ReadingMinimapOptions, ReadingRenderOptions, render_reading_document,
+};
 mod coordinates;
 mod diagram;
 mod fold_transition;
@@ -71,6 +76,8 @@ use reading_panel::ReadingRenderState;
 use rows::build_preview_rows;
 use style::PreviewStyle;
 pub use style::PreviewStyleId;
+#[cfg(target_os = "ios")]
+pub(crate) use style::editor_reading_style;
 pub(crate) use style::preview_style;
 use table::{build_markdown_table_styles, build_table_styles, render_table_row};
 

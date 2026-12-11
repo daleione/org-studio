@@ -89,37 +89,7 @@ impl EditorStyleId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(in crate::editor) struct BlockMetrics {
-    pub(in crate::editor) font_scale: f32,
-    pub(in crate::editor) font_weight: gpui::FontWeight,
-    pub(in crate::editor) line_height: f32,
-    pub(in crate::editor) before: f32,
-    pub(in crate::editor) after: f32,
-}
-
-impl Default for BlockMetrics {
-    fn default() -> Self {
-        Self {
-            font_scale: 1.0,
-            font_weight: gpui::FontWeight::NORMAL,
-            line_height: crate::editor::LINE_HEIGHT,
-            before: 0.0,
-            after: 0.0,
-        }
-    }
-}
-
-impl BlockMetrics {
-    pub(in crate::editor) fn scaled(self, scale: f32) -> Self {
-        Self {
-            line_height: self.line_height * scale,
-            before: self.before * scale,
-            after: self.after * scale,
-            ..self
-        }
-    }
-}
+pub(in crate::editor) use crate::typography::BlockMetrics;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::editor) struct EditorLineStyle {
@@ -165,35 +135,5 @@ pub(super) fn metrics_for(language: Language, style: EditorStyleId) -> BlockMetr
     let EditorStyleId::Heading(level) = style else {
         return BlockMetrics::default();
     };
-    let index = usize::from(level.saturating_sub(1)).min(3);
-    match language {
-        Language::Org => {
-            let font_scale = [1.3, 1.2, 1.1, 1.0][index];
-            BlockMetrics {
-                font_scale,
-                font_weight: if level <= 2 {
-                    gpui::FontWeight::BOLD
-                } else {
-                    gpui::FontWeight::NORMAL
-                },
-                line_height: crate::editor::LINE_HEIGHT * font_scale,
-                ..Default::default()
-            }
-        }
-        Language::Markdown => {
-            let (font_scale, line_height, before, after) = [
-                (1.50, 34.0, 12.0, 5.0),
-                (1.34, 30.0, 10.0, 4.0),
-                (1.20, 27.0, 8.0, 3.0),
-                (1.08, 24.0, 5.0, 2.0),
-            ][index];
-            BlockMetrics {
-                font_scale,
-                font_weight: gpui::FontWeight::BOLD,
-                line_height,
-                before,
-                after,
-            }
-        }
-    }
+    BlockMetrics::heading(language, level)
 }

@@ -4525,23 +4525,28 @@ dependencies = [
  "accesskit",
  "async-channel",
  "block2 0.6.2",
+ "cc",
  "cosmic-text",
  "fontdb 0.23.0",
+ "futures-channel",
  "futures-util",
  "git2",
  "gpui",
  "gpui_platform",
+ "gpui_platform_ios",
  "icu_collator",
  "icu_locale_core",
  "image",
  "jiff",
  "mime_guess",
  "notify",
+ "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "percent-encoding",
  "profiling",
  "pulldown-cmark",
+ "raw-window-handle",
  "regex-syntax",
  "ropey",
  "roxmltree 0.21.1",
@@ -7537,6 +7542,7 @@ dependencies = [
 [[package]]
 name = "typstuml"
 version = "0.1.0"
+source = "git+https://github.com/daleione/typstuml?rev=8d5c2f2303d707cf0994c97f3a11553e710292ca#8d5c2f2303d707cf0994c97f3a11553e710292ca"
 dependencies = [
  "include_dir",
  "serde",

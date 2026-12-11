@@ -662,11 +662,15 @@ impl WorkspaceWindow {
         } else if crate::preview::supports_workspace_path(&entry.path) {
             self.file_manager.tree.pending_open = Some((entry.path.to_path_buf(), focus_editor));
             self.open(entry.path.to_path_buf(), cx);
-        } else if focus_editor
-            && !objc2_foundation::NSURL::from_file_path(entry.path.as_ref())
+        } else if focus_editor {
+            #[cfg(target_os = "macos")]
+            if !objc2_foundation::NSURL::from_file_path(entry.path.as_ref())
                 .is_some_and(|url| objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url))
-        {
-            self.show_dired_operation_error(self.language.text("files.open_failed"), cx);
+            {
+                self.show_dired_operation_error(self.language.text("files.open_failed"), cx);
+            }
+            #[cfg(not(target_os = "macos"))]
+            cx.open_with_system(&entry.path);
         }
     }
 }

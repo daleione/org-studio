@@ -3,8 +3,8 @@ use super::document::{
     selectable_blank_row,
 };
 use super::{
-    Arc, FontWeight, PreviewSnapshot, ReadingInteraction, ReadingRowContext, div, img, markdown,
-    px, render_code_row, resolve_image_path, rgb,
+    Arc, PreviewSnapshot, ReadingInteraction, ReadingRowContext, div, img, markdown, px,
+    render_code_row, resolve_image_path, rgb,
 };
 use crate::components::image_frame::{CONTENT_RADIUS, ImageFrame};
 use crate::preview::CodeRowRole;
@@ -75,18 +75,18 @@ pub(super) fn render_markdown_block(
             interaction,
         ),
         MarkdownKind::Heading { level } => {
-            let index = (*level as usize).saturating_sub(1).min(3);
+            let index = (*level as usize).saturating_sub(1);
             div()
                 .flex()
                 .items_center()
                 .text_size(px(row_layout.font_size))
                 .line_height(px(row_layout.line_height))
-                .font_weight(if *level <= 2 {
-                    FontWeight::SEMIBOLD
+                .font_weight(style.heading_weight(document.format, *level as u8))
+                .text_color(rgb(palette.heading[if style.uses_editor_style {
+                    index % palette.heading.len()
                 } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(rgb(palette.heading[index]))
+                    index.min(3)
+                }]))
                 .child(
                     div()
                         .flex_1()
@@ -189,7 +189,9 @@ pub(super) fn render_markdown_block(
                 .rows
                 .get(display_row)
                 .map(|visual| crate::preview::image_action(document, visual, path.as_str()));
-            let interaction = interaction.cloned();
+            let interaction = interaction
+                .filter(|host| host.capabilities.open_image)
+                .cloned();
             let frame = ImageFrame::new(palette.background, None);
             div().w_full().child(
                 div()

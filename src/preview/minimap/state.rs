@@ -22,8 +22,7 @@ pub(crate) struct MinimapState {
     pub(crate) drag: Arc<Mutex<Option<MinimapDragSession>>>,
     pub(crate) resize_drag: Arc<Mutex<Option<ResizeSession>>>,
     pub(crate) interaction_anchor: Arc<Mutex<Option<MinimapInteractionAnchor>>>,
-    pub(super) retained_style_frame: Mutex<Option<PreparedMinimapFrame>>,
-    pub(crate) retain_style_frame: AtomicBool,
+    complete_frame: Mutex<Option<PreparedMinimapFrame>>,
     pub(crate) raster_epoch: AtomicU64,
     pub(crate) raster_prefetch_signature: AtomicU64,
     pub(crate) perf: PerfState,
@@ -58,8 +57,7 @@ impl MinimapState {
             drag: Arc::new(Mutex::new(None)),
             resize_drag: Arc::new(Mutex::new(None)),
             interaction_anchor: Arc::new(Mutex::new(None)),
-            retained_style_frame: Mutex::new(None),
-            retain_style_frame: AtomicBool::new(false),
+            complete_frame: Mutex::new(None),
             raster_epoch: AtomicU64::new(0),
             raster_prefetch_signature: AtomicU64::new(0),
             perf: PerfState::new(),
@@ -97,17 +95,30 @@ impl MinimapState {
             .raster_tiles
             .lock()
             .expect("minimap raster tile cache poisoned");
-        let has_retained_frame = self
-            .retained_style_frame
-            .lock()
-            .expect("retained minimap frame poisoned")
-            .is_some();
-        self.retain_style_frame
-            .store(has_retained_frame, Ordering::Release);
         // Raster keys contain paint, wrap, width and density signatures. Preserve completed
         // entries so switching back to a recently used built-in style is instant; the bounded
         // cache evicts stale variants naturally. Only in-flight work belongs to the old epoch.
         tiles.in_flight.clear();
+    }
+
+    /// Publish the raster, thumb and hit map together. Scrolling and progressive
+    /// reflow can miss visible tiles just as a style switch can. After folding,
+    /// the old hit map's list indices may point to different document rows.
+    pub(super) fn frame_for_paint(
+        &self,
+        current: PreparedMinimapFrame,
+        viewport_complete: bool,
+    ) -> PreparedMinimapFrame {
+        let mut complete = self.complete_frame.lock().expect("minimap frame poisoned");
+        if viewport_complete {
+            *complete = (!current.tiles.is_empty()).then(|| current.clone());
+        } else if let Some(previous) = complete.as_ref() {
+            if previous.same_visible_rows(&current) {
+                return previous.clone();
+            }
+            *complete = None;
+        }
+        current
     }
 
     pub(crate) fn cached_line_index(

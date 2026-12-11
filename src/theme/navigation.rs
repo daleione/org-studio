@@ -1,6 +1,9 @@
+#[cfg(target_os = "macos")]
 use std::cell::Cell;
 
+#[cfg(target_os = "macos")]
 use block2::StackBlock;
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSColor, NSColorSpace,
 };
@@ -16,6 +19,7 @@ pub(crate) struct NavigationColors {
     pub focus: u32,
 }
 
+#[cfg(target_os = "macos")]
 fn rgb(color: &NSColor) -> u32 {
     let color = color
         .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
@@ -44,33 +48,37 @@ impl NavigationColors {
 
 pub(crate) fn navigation_colors() -> NavigationColors {
     let dark = super::effective_theme_is_dark();
-    let palette = Cell::new(NavigationColors {
+    let mut colors = NavigationColors {
         accent: super::current_theme().accent,
         selected: super::current_theme().accent_bg,
         selected_foreground: super::current_theme().foreground,
         inactive: if dark { 0x263748 } else { 0xe5e9ef },
         secondary: if dark { 0xa7b4c4 } else { 0x5f6772 },
         focus: super::current_theme().accent,
-    });
-    // These immutable names are provided by AppKit on every supported macOS.
-    let name = unsafe {
-        if dark {
-            NSAppearanceNameDarkAqua
-        } else {
-            NSAppearanceNameAqua
-        }
     };
-    let appearance = NSAppearance::appearanceNamed(name).expect("standard macOS appearance");
-    appearance.performAsCurrentDrawingAppearance(&StackBlock::new(|| {
-        palette.set(NavigationColors {
-            accent: rgb(&NSColor::controlAccentColor()),
-            selected: rgb(&NSColor::selectedContentBackgroundColor()),
-            selected_foreground: rgb(&NSColor::alternateSelectedControlTextColor()),
-            focus: rgb(&NSColor::keyboardFocusIndicatorColor()),
-            ..palette.get()
-        });
-    }));
-    let mut colors = palette.get();
+    #[cfg(target_os = "macos")]
+    {
+        let palette = Cell::new(colors);
+        // These immutable names are provided by AppKit on every supported macOS.
+        let name = unsafe {
+            if dark {
+                NSAppearanceNameDarkAqua
+            } else {
+                NSAppearanceNameAqua
+            }
+        };
+        let appearance = NSAppearance::appearanceNamed(name).expect("standard macOS appearance");
+        appearance.performAsCurrentDrawingAppearance(&StackBlock::new(|| {
+            palette.set(NavigationColors {
+                accent: rgb(&NSColor::controlAccentColor()),
+                selected: rgb(&NSColor::selectedContentBackgroundColor()),
+                selected_foreground: rgb(&NSColor::alternateSelectedControlTextColor()),
+                focus: rgb(&NSColor::keyboardFocusIndicatorColor()),
+                ..palette.get()
+            });
+        }));
+        colors = palette.get();
+    }
     colors.selected_foreground = readable_text(colors.selected_foreground, colors.selected);
     colors.accent = contrasting_graphic(colors.accent, super::current_theme().surface);
     colors.focus = contrasting_graphic(colors.focus, super::current_theme().surface);

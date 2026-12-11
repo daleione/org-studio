@@ -43,7 +43,7 @@ pub(crate) struct ReadingPreviewPanel {
     fold_markers: Arc<HashSet<BlockId>>,
     visible_rows: Arc<Vec<usize>>,
     minimap_state: Arc<minimap::MinimapState>,
-    table_scroll_handles: Arc<HashMap<BlockId, ScrollHandle>>,
+    block_scroll_handles: Arc<HashMap<BlockId, ScrollHandle>>,
     global_visibility: GlobalVisibility,
     global_cycle_contiguous: bool,
     local_cycle_continuation: Option<(BlockId, LocalVisibility)>,
@@ -100,7 +100,7 @@ pub(crate) struct ReadingRenderState {
     pub(crate) search_current: Option<crate::document::ByteRange>,
     pub(crate) document: Arc<PreviewSnapshot>,
     pub(crate) minimap_state: Arc<minimap::MinimapState>,
-    pub(crate) table_scroll_handles: Arc<HashMap<BlockId, ScrollHandle>>,
+    pub(crate) block_scroll_handles: Arc<HashMap<BlockId, ScrollHandle>>,
     pub(crate) list_state: ListState,
     pub(crate) visible_rows: Arc<Vec<usize>>,
     pub(crate) fold_markers: Arc<HashSet<BlockId>>,
@@ -120,18 +120,22 @@ struct GlobalVisibilityProjection {
     fold_markers: HashSet<BlockId>,
 }
 
-fn table_scroll_handles(
+fn block_scroll_handles(
     document: &PreviewSnapshot,
     previous: Option<&HashMap<BlockId, ScrollHandle>>,
 ) -> Arc<HashMap<BlockId, ScrollHandle>> {
     let mut handles = HashMap::new();
     for row in document.projection.rows.iter() {
-        let super::projection::VisualRowKind::Table(table) = &row.kind else {
-            continue;
+        let group = match &row.kind {
+            super::projection::VisualRowKind::Table(table) => table.group_id(),
+            _ => match &row.code_block {
+                Some(block) => block.owner,
+                None => continue,
+            },
         };
-        handles.entry(table.group_id()).or_insert_with(|| {
+        handles.entry(group).or_insert_with(|| {
             previous
-                .and_then(|previous| previous.get(&table.group_id()))
+                .and_then(|previous| previous.get(&group))
                 .cloned()
                 .unwrap_or_default()
         });
@@ -165,7 +169,7 @@ impl ReadingPreviewPanel {
             list_state.clone().measure_all();
         }
         let minimap_state = Arc::new(minimap::MinimapState::new());
-        let table_scroll_handles = table_scroll_handles(&document, None);
+        let block_scroll_handles = block_scroll_handles(&document, None);
         Self {
             math: super::math::MathViewport::default(),
             plots: None,
@@ -182,7 +186,7 @@ impl ReadingPreviewPanel {
             fold_markers: Arc::new(HashSet::new()),
             visible_rows,
             minimap_state,
-            table_scroll_handles,
+            block_scroll_handles,
             global_visibility: GlobalVisibility::All,
             global_cycle_contiguous: false,
             local_cycle_continuation: None,
@@ -214,7 +218,7 @@ impl ReadingPreviewPanel {
             search_current: self.search_current,
             document: self.document.clone(),
             minimap_state: self.minimap_state.clone(),
-            table_scroll_handles: self.table_scroll_handles.clone(),
+            block_scroll_handles: self.block_scroll_handles.clone(),
             list_state: self.list_state.clone(),
             visible_rows: self.visible_rows.clone(),
             fold_markers: self.fold_markers.clone(),
@@ -437,7 +441,7 @@ impl ReadingPreviewPanel {
         true
     }
 
-    fn remeasure_all_preserving_viewport(&mut self) {
+    pub(crate) fn remeasure_all_preserving_viewport(&mut self) {
         let was_at_bottom = minimap::list_viewport_reaches_document_end(&self.list_state);
         let source_anchor = self.top_source_anchor();
         self.bump_geometry_revision();
@@ -681,8 +685,8 @@ impl ReadingPreviewPanel {
         let preserves_visible_rows = incremental_update.is_some()
             && next_visible_rows.as_slice() == previous_visible_rows.as_slice();
         self.discard_fold_animation();
-        self.table_scroll_handles =
-            table_scroll_handles(&document, Some(&self.table_scroll_handles));
+        self.block_scroll_handles =
+            block_scroll_handles(&document, Some(&self.block_scroll_handles));
         self.document = document;
         let previous_action_count = self.pending_actions.len();
         self.pending_actions.retain(|action| {
@@ -989,7 +993,7 @@ impl ReadingPreviewPanel {
         true
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "ios"))]
     pub(crate) fn toggle_fold(&mut self, block_id: BlockId) {
         self.discard_fold_animation();
         let Some(projection) = self.local_fold_projection(block_id) else {

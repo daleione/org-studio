@@ -32,7 +32,84 @@ pub struct PreviewSnapshot {
     pub(crate) update: DerivedUpdate,
 }
 
+/// Org projects body lines while Markdown projects both fence lines separately.
+pub(super) struct SourceCodeLines {
+    pub open: Option<crate::document::ByteRange>,
+    pub body: Option<SourceCodeBodyLine>,
+    pub close: Option<crate::document::ByteRange>,
+}
+
+pub(super) struct SourceCodeBodyLine {
+    pub number: u64,
+    pub is_last: bool,
+}
+
 impl PreviewSnapshot {
+    pub(super) fn source_code_lines(&self, index: usize) -> Option<SourceCodeLines> {
+        use super::projection::{ReadingCodeRow, VisualRowKind};
+        use crate::document::ByteRange;
+        let row = self.projection.rows.get(index)?;
+        let VisualRowKind::Code(role) = row.kind else {
+            return None;
+        };
+        let source = self.projection.source_row(index)?.content.range;
+        let body = row.code_body_at(source.start)?;
+        let mut lines = SourceCodeLines {
+            open: None,
+            body: None,
+            close: None,
+        };
+        match self.format {
+            DocumentFormat::Org => {
+                let block = self.blocks.nodes().get(row.block_id as usize)?;
+                if !matches!(block.kind, crate::org_syntax::BlockKind::SourceBlock { .. }) {
+                    return None;
+                }
+                let last = self
+                    .projection
+                    .rows
+                    .get(index + 1)
+                    .is_none_or(|next| next.block_id != row.block_id);
+                if source.start == body.start {
+                    lines.open = Some(ByteRange {
+                        start: block.source.start,
+                        end: body.start,
+                    });
+                }
+                if last && body.end < block.source.end {
+                    lines.close = Some(ByteRange {
+                        start: body.end,
+                        end: block.source.end,
+                    });
+                }
+                if !body.is_empty() {
+                    lines.body = Some(SourceCodeBodyLine {
+                        number: self.text.line_of_byte(source.start)
+                            - self.text.line_of_byte(body.start)
+                            + 1,
+                        is_last: last,
+                    });
+                }
+            }
+            DocumentFormat::Markdown => match role {
+                ReadingCodeRow::Start => lines.open = Some(source),
+                ReadingCodeRow::End => lines.close = Some(source),
+                ReadingCodeRow::Body => {
+                    let last = self.projection.rows.get(index + 1).is_none_or(|r| {
+                        !matches!(r.kind, VisualRowKind::Code(ReadingCodeRow::Body))
+                    });
+                    lines.body = Some(SourceCodeBodyLine {
+                        number: self.text.line_of_byte(source.start)
+                            - self.text.line_of_byte(body.start)
+                            + 1,
+                        is_last: last,
+                    });
+                }
+            },
+        }
+        Some(lines)
+    }
+
     /// Collect on demand when opening navigation, not during status repainting.
     pub(crate) fn outline_entries(&self) -> Vec<crate::document::OutlineEntry> {
         (0..self.projection.row_count())

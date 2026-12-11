@@ -115,6 +115,7 @@ fn document_foundation_has_no_preview_or_editor_dependency() {
             if dependency.starts_with("crate::preview")
                 || dependency.starts_with("crate::editor")
                 || dependency.starts_with("crate::app")
+                || dependency.starts_with("crate::ios")
                 || dependency.starts_with("crate::agenda")
                     && path.starts_with(root.join("src/org_semantic"))
                 || dependency.starts_with("super::preview")
@@ -305,16 +306,21 @@ fn workspace_window_implementations_live_in_app() {
 }
 
 #[test]
-fn preview_production_code_has_no_product_shell_dependency() {
+fn shared_reading_and_components_have_no_product_shell_dependency() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    rust_files_under(&root.join("src/preview"), &mut files);
+    for directory in ["src/preview", "src/components"] {
+        rust_files_under(&root.join(directory), &mut files);
+    }
     files.retain(|path| path.file_name().is_none_or(|name| name != "tests.rs"));
     let mut violations = Vec::new();
 
     for path in files {
         for dependency in dependencies(&path) {
-            if dependency.starts_with("crate::app") || dependency.contains("WorkspaceWindow") {
+            if dependency.starts_with("crate::app")
+                || dependency.starts_with("crate::ios")
+                || dependency.contains("WorkspaceWindow")
+            {
                 violations.push(format!("{} depends on {dependency}", path.display()));
             }
         }
@@ -322,7 +328,7 @@ fn preview_production_code_has_no_product_shell_dependency() {
 
     assert!(
         violations.is_empty(),
-        "preview product-shell dependency violations:\n{}",
+        "shared UI product-shell dependency violations:\n{}",
         violations.join("\n")
     );
 }

@@ -457,6 +457,27 @@ impl PreviewDisplayMap {
             .get(row)
             .expect("preview row index is in bounds");
         let mut layout = style.row_layout(visual_row.style_kind);
+        if style.uses_editor_style
+            && let VisualRowKind::Heading(level) = visual_row.kind
+        {
+            let body = style.typography.body_size;
+            let metrics = crate::typography::BlockMetrics::heading(self.format, level)
+                .scaled(body / crate::typography::FontSettings::DEFAULT_EDITOR_SIZE as f32);
+            layout.font_size = body * metrics.font_scale;
+            layout.line_height = metrics.line_height;
+            layout.min_height = metrics.line_height;
+            layout.margin_top = metrics.before;
+            layout.margin_bottom = metrics.after;
+        }
+        if style.uses_editor_style && matches!(visual_row.kind, VisualRowKind::Code(_)) {
+            let size = style.typography.body_size;
+            let height = size * crate::typography::DOCUMENT_LINE_HEIGHT
+                / crate::typography::FontSettings::DEFAULT_EDITOR_SIZE as f32;
+            layout = RowLayout {
+                min_height: height,
+                ..RowLayout::text(size, height)
+            };
+        }
         if matches!(visual_row.kind, VisualRowKind::Plot(_)) {
             layout.margin_top += 12.0;
         }

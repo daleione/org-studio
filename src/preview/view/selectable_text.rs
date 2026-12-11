@@ -195,6 +195,25 @@ impl SelectableReadingText {
         if !spans.iter().any(|span| span.kind == InlineKind::Link) {
             return self;
         }
+        let spans = if let Some(allows_link) = &interaction.capabilities.follow_link {
+            let allowed: Arc<[_]> = spans
+                .iter()
+                .filter(|span| {
+                    span.kind == InlineKind::Link
+                        && span
+                            .target
+                            .as_deref()
+                            .is_some_and(|destination| allows_link(destination))
+                })
+                .cloned()
+                .collect();
+            if allowed.is_empty() {
+                return self;
+            }
+            allowed
+        } else {
+            spans
+        };
         let Some(row) = interaction.document.projection.rows.get(self.row) else {
             return self;
         };

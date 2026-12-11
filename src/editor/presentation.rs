@@ -609,12 +609,11 @@ pub(super) fn project_line(
                 OrgHeadingStyle::Source => None,
                 OrgHeadingStyle::HiddenStars => Some((EditorColorToken::Hidden, None)),
                 OrgHeadingStyle::Bullets => {
-                    const BULLETS: [&str; 4] = ["◉", "○", "✸", "✿"];
                     // Keep a separate mapped position for every source star.
                     edits.extend((0..count - 1).map(|index| (index..index + 1, "․".to_owned())));
                     edits.push((
                         count - 1..count,
-                        BULLETS[(count - 1) % BULLETS.len()].to_owned(),
+                        crate::typography::org_heading_bullet(count).to_owned(),
                     ));
                     Some((
                         EditorColorToken::InlineDelimiter,

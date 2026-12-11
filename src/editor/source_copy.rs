@@ -3,9 +3,7 @@ use super::*;
 use crate::components::UiTextExt;
 use crate::components::selection_style::HOVER_BACKGROUND;
 use crate::typography::{ui_family, ui_font, ui_px};
-use gpui::{
-    Corners, Edges, Hitbox, HitboxBehavior, ShapedLine, TextAlign, TextRun, point, quad, size,
-};
+use gpui::{Corners, Edges, Hitbox, HitboxBehavior, ShapedLine, TextAlign, TextRun, point, quad};
 
 #[derive(Clone, Copy)]
 pub(super) struct CopyHit {
@@ -94,32 +92,11 @@ impl CopyButtonPaint {
             } else {
                 theme.foreground_dim
             };
-            // A transparent 14 px copy symbol; the rear sheet stops at the front
-            // sheet instead of painting an opaque patch over the code background.
-            let origin = self.hit.bounds.center() - point(px(7.), px(7.));
-            let mut rear = gpui::PathBuilder::stroke(px(1.2));
-            for (index, (x, y)) in [(4., 10.), (1., 10.), (1., 1.), (10., 1.), (10., 4.)]
-                .into_iter()
-                .enumerate()
-            {
-                let p = origin + point(px(x), px(y));
-                if index == 0 {
-                    rear.move_to(p);
-                } else {
-                    rear.line_to(p);
-                }
-            }
-            if let Ok(path) = rear.build() {
-                window.paint_path(path, rgb(color));
-            }
-            window.paint_quad(quad(
-                Bounds::new(origin + point(px(4.), px(4.)), size(px(9.), px(9.))),
-                Corners::all(px(1.5)),
-                gpui::transparent_black(),
-                Edges::all(px(1.2)),
-                rgb(color),
-                gpui::BorderStyle::default(),
-            ));
+            crate::components::source_block::paint_copy_symbol(
+                window,
+                self.hit.bounds.center(),
+                color,
+            );
         }
     }
 }

@@ -621,7 +621,7 @@ fn horizontal_reading_table_scrolling_takes_priority_over_sidebar_swipes(
                 .unwrap()
                 .read(cx)
                 .render_state()
-                .table_scroll_handles
+                .block_scroll_handles
                 .values()
                 .find(|scroll| scroll.max_offset().x > px(0.))
                 .cloned()

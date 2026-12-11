@@ -33,3 +33,6 @@ Icon[[:cntrl:]]
 !.env.example
 *.log
 *.tmp
+
+# Per-user Xcode settings.
+xcuserdata/

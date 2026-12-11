@@ -20,16 +20,22 @@ use crate::typography::{FontRole, role_text};
 use gpui::{list, prelude::*};
 
 pub(crate) struct ReadingRenderOptions {
-    pub(crate) minimap_visible: bool,
-    pub(crate) minimap_reveal: f32,
+    pub(crate) gutter_width: f32,
+    pub(crate) capabilities: super::ReadingCapabilities,
+    pub(crate) minimap: Option<ReadingMinimapOptions>,
     pub(crate) pane_width: f32,
-    pub(crate) minimap_width: f32,
-    pub(crate) minimap_resize_preview: Option<f32>,
-    pub(crate) minimap_thumb_visibility: crate::settings::MinimapThumbVisibility,
-    pub(crate) generation: u64,
-    pub(crate) opened_at: Instant,
     pub(crate) style: super::PreviewStyle,
     pub(crate) dispatch_action: ReadingActionDispatcher,
+}
+
+pub(crate) struct ReadingMinimapOptions {
+    pub(crate) visible: bool,
+    pub(crate) reveal: f32,
+    pub(crate) width: f32,
+    pub(crate) resize_preview: Option<f32>,
+    pub(crate) thumb_visibility: crate::settings::MinimapThumbVisibility,
+    pub(crate) generation: u64,
+    pub(crate) opened_at: Instant,
     pub(crate) change_minimap_width: ReadingMinimapWidthDispatcher,
 }
 
@@ -39,30 +45,27 @@ pub(crate) fn render_reading_document(
     options: ReadingRenderOptions,
 ) -> gpui::Stateful<gpui::Div> {
     let ReadingRenderOptions {
-        minimap_visible,
-        minimap_reveal,
+        gutter_width: gutter,
+        capabilities,
+        minimap,
         pane_width,
-        minimap_width,
-        minimap_resize_preview,
-        minimap_thumb_visibility,
-        generation,
-        opened_at,
         style,
         dispatch_action,
-        change_minimap_width,
     } = options;
-    let (minimap_layout_width, minimap_visual_width) =
-        crate::motion::sliding_panel_widths(minimap_width, minimap_visible, minimap_reveal);
-    let available_width = reading_content_width(pane_width, minimap_layout_width, style);
+    let (minimap_layout_width, minimap_visual_width) = minimap.as_ref().map_or((0., 0.), |m| {
+        crate::motion::sliding_panel_widths(m.width, m.visible, m.reveal)
+    });
+    let minimap_resize_preview = minimap.as_ref().and_then(|m| m.resize_preview);
+    let available_width = reading_content_width(pane_width - gutter, minimap_layout_width, style);
     let sticky_header = state
         .fold_animation
         .is_none()
-        .then(|| crate::preview::table::sticky_header(&state, available_width, style));
+        .then(|| crate::preview::table::sticky_header(&state, available_width, gutter, style));
     let ReadingRenderState {
         plot_visible,
         document,
         minimap_state,
-        table_scroll_handles,
+        block_scroll_handles,
         list_state,
         visible_rows,
         fold_markers,
@@ -78,13 +81,16 @@ pub(crate) fn render_reading_document(
     if minimap_visual_width <= 0.0 {
         minimap_state.clear_plot_demands();
     }
-    let minimap_interactive = minimap_visible && minimap_reveal >= 1.0;
+    let minimap_interactive = minimap
+        .as_ref()
+        .is_some_and(|m| m.visible && m.reveal >= 1.);
     let palette = style.palette;
     let reading_display_map = document.display_map.clone();
     let minimap_list_state = list_state.clone();
     let minimap_entity = panel_entity.clone();
     let allow_minimap_refinement = fold_animation.is_none();
     let interaction = ReadingInteraction {
+        capabilities,
         document: document.clone(),
         panel: panel_entity.clone(),
         dispatch: dispatch_action,
@@ -182,10 +188,11 @@ pub(crate) fn render_reading_document(
                                 animation.direction,
                                 animation.progress,
                                 shell.clone(),
+                                gutter,
                                 available_width,
                                 zoom,
                                 style,
-                                table_scroll_handles.clone(),
+                                block_scroll_handles.clone(),
                             )
                             .into_any_element();
                         }
@@ -241,7 +248,7 @@ pub(crate) fn render_reading_document(
                                 available_width,
                                 zoom,
                                 style,
-                                table_scroll_handles: &table_scroll_handles,
+                                block_scroll_handles: &block_scroll_handles,
                                 interaction: Some(&row_interaction),
                                 extra_bottom_padding: row_index + 1 == visible_rows.len()
                                     && actual_index + 1 < document.projection.rows.len(),
@@ -268,7 +275,7 @@ pub(crate) fn render_reading_document(
                             })
                         });
 
-                        row_element.into_any_element()
+                        with_gutter(row_element, &document, actual_index, gutter, zoom, style)
                     })
                     .flex_1()
                     .w_full()
@@ -277,9 +284,9 @@ pub(crate) fn render_reading_document(
         )
         .when_some(
             (minimap_visual_width > 0.0)
-                .then_some(reading_display_map)
+                .then_some(minimap.zip(reading_display_map))
                 .flatten(),
-            |layout, display_map| {
+            |layout, (settings, display_map)| {
                 layout.child(
                     div()
                         .absolute()
@@ -296,20 +303,20 @@ pub(crate) fn render_reading_document(
                             fold_markers.clone(),
                             minimap_list_state,
                             pane_width,
-                            minimap_width,
-                            minimap_thumb_visibility,
-                            generation,
+                            settings.width,
+                            settings.thumb_visibility,
+                            settings.generation,
                             geometry_revision,
                             zoom,
                             style,
                             allow_minimap_refinement,
-                            opened_at,
+                            settings.opened_at,
                             move |_source_target, offset, window, cx| {
                                 minimap_entity.update(cx, |this, cx| {
                                     this.seek_minimap(geometry_revision, offset, window, cx);
                                 });
                             },
-                            move |change, _, cx| change_minimap_width(change, cx),
+                            move |change, _, cx| (settings.change_minimap_width)(change, cx),
                         ))
                         .when(!minimap_interactive, |minimap| {
                             minimap.child(
@@ -349,10 +356,11 @@ fn render_fold_shell(
     direction: FoldDirection,
     progress: f32,
     shell: FoldSegment,
+    gutter: f32,
     available_width: f32,
     zoom: f32,
     style: super::PreviewStyle,
-    table_scroll_handles: Arc<std::collections::HashMap<BlockId, gpui::ScrollHandle>>,
+    block_scroll_handles: Arc<std::collections::HashMap<BlockId, gpui::ScrollHandle>>,
 ) -> gpui::Div {
     let distance = shell.distance;
     let rows = shell.rendered_rows;
@@ -361,14 +369,15 @@ fn render_fold_shell(
         .iter()
         .copied()
         .map(|row| {
-            render_fold_shell_row(
+            let element = render_fold_shell_row(
                 &document,
                 row,
                 available_width,
                 zoom,
                 style,
-                &table_scroll_handles,
-            )
+                &block_scroll_handles,
+            );
+            with_gutter(element, &document, row, gutter, zoom, style)
         })
         .collect::<Vec<_>>();
     div()
@@ -386,6 +395,99 @@ fn render_fold_shell(
         )
 }
 
+/// Keep the number out of normal flow: a compressed separator must retain its
+/// own height. Continuation guides use measured row geometry after wrapping.
+fn with_gutter(
+    element: impl IntoElement,
+    doc: &PreviewSnapshot,
+    index: usize,
+    width: f32,
+    zoom: f32,
+    style: super::PreviewStyle,
+) -> gpui::AnyElement {
+    if width == 0. {
+        return element.into_any_element();
+    }
+    let map = doc.display_map.as_ref().expect("reading display map");
+    let row = doc.projection.source_row(index).expect("projected row");
+    let number = doc.text.line_of_byte(row.content.range.start) + 1;
+    let numbers = if let Some(lines) = doc.source_code_lines(index) {
+        [
+            lines.open.map(|r| doc.text.line_of_byte(r.start) + 1),
+            lines.body.map(|_| number),
+            lines.close.map(|r| doc.text.line_of_byte(r.start) + 1),
+        ]
+    } else {
+        [Some(number), None, None]
+    };
+    let layout = map.layout(index, style).scaled(zoom);
+    let hidden = map
+        .table_projection(index)
+        .is_some_and(|r| r.is_separator())
+        || layout.fixed_height == Some(0.);
+    let wrapped = map.table_projection(index).is_some()
+        || doc.projection.rows.get(index).is_some_and(|r| r.is_prose());
+    let padding = crate::typography::DOCUMENT_GUTTER_PADDING;
+    let size = style.typography.body_size * zoom;
+    let theme = crate::theme::current_theme();
+    let gutter = div()
+        .relative()
+        .w(px(width))
+        .flex_none()
+        .bg(rgb(theme.background_alt))
+        .overflow_hidden()
+        .when(!hidden, |e| {
+            e.children(numbers.into_iter().flatten().enumerate().map(|(n, line)| {
+                div()
+                    .absolute()
+                    .top(px(layout.margin_top
+                        + layout.padding_top
+                        + n as f32 * layout.line_height))
+                    .right(px(padding))
+                    .font(crate::typography::editor_font())
+                    .text_size(px(size))
+                    .line_height(px(layout.line_height))
+                    .text_color(rgb(theme.line_number))
+                    .child(line.to_string())
+            }))
+        })
+        .when(wrapped && !hidden, |e| {
+            e.child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let top = px(layout.margin_top + layout.padding_top);
+                        let line = px(layout.line_height.max(1.));
+                        let usable = f32::from(bounds.size.height - top)
+                            - layout.margin_bottom
+                            - layout.padding_bottom;
+                        let count = (usable / layout.line_height.max(1.)).round() as usize;
+                        if count > 1 {
+                            let stem = bounds.right()
+                                - px(padding + size * 0.3 * (number.ilog10() + 1) as f32);
+                            crate::components::gutter::paint_continuations(
+                                window,
+                                bounds.top() + top,
+                                line,
+                                count,
+                                stem,
+                                bounds.right() - px(padding / 2.),
+                                false,
+                            );
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+        });
+    div()
+        .flex()
+        .w_full()
+        .child(gutter)
+        .child(div().flex_1().min_w_0().child(element))
+        .into_any_element()
+}
 fn fold_shell_geometry(direction: FoldDirection, delta: f32, distance: f32) -> (f32, f32) {
     let height = distance * direction.visible_fraction(delta);
     (height, height - distance)
@@ -397,7 +499,7 @@ fn render_fold_shell_row(
     available_width: f32,
     zoom: f32,
     style: super::PreviewStyle,
-    table_scroll_handles: &std::collections::HashMap<BlockId, gpui::ScrollHandle>,
+    block_scroll_handles: &std::collections::HashMap<BlockId, gpui::ScrollHandle>,
 ) -> gpui::Div {
     let row = document
         .projection
@@ -413,7 +515,7 @@ fn render_fold_shell_row(
             available_width,
             zoom,
             style,
-            table_scroll_handles,
+            block_scroll_handles,
             interaction: None,
             extra_bottom_padding: false,
         },
@@ -432,7 +534,7 @@ fn render_reading_row(
         available_width,
         zoom,
         style,
-        table_scroll_handles,
+        block_scroll_handles,
         interaction,
         extra_bottom_padding,
     } = host;
@@ -453,7 +555,7 @@ fn render_reading_row(
         .kind;
     let content_minimum_height = match kind {
         VisualRowKind::Table(table) if table.is_separator() => 2.0,
-        VisualRowKind::Code(ReadingCodeRow::End) => 0.0,
+        VisualRowKind::Code(ReadingCodeRow::End) if !style.uses_editor_style => 0.0,
         _ => row_layout.min_height,
     };
     let minimum_height = content_minimum_height + row_layout.margin_top + row_layout.margin_bottom;
@@ -480,7 +582,7 @@ fn render_reading_row(
                 .px(px(style.spacing.horizontal_padding * 0.5))
                 .pt(px(row_layout.margin_top))
                 .pb(px(row_layout.margin_bottom))
-                .child(div().w_full().child(crate::document_preview::record_box(
+                .child(div().w_full().child(crate::document_preview::record_box({
                     if let Some(plot) = plot {
                         render_plot_image(
                             document,
@@ -499,8 +601,20 @@ fn render_reading_row(
                             &layout,
                             zoom,
                             actual_index,
-                            table_scroll_handles.get(&table.group_id()),
+                            block_scroll_handles.get(&table.group_id()),
                             style,
+                            interaction,
+                        )
+                    } else if style.uses_editor_style
+                        && let Some(lines) = document.source_code_lines(actual_index)
+                    {
+                        super::code_block::editor_code_row(
+                            document,
+                            actual_index,
+                            lines,
+                            row_layout,
+                            context,
+                            block_scroll_handles,
                             interaction,
                         )
                     } else if document.format == DocumentFormat::Markdown {
@@ -522,8 +636,8 @@ fn render_reading_row(
                             context,
                             interaction,
                         )
-                    },
-                ))),
+                    }
+                }))),
         );
     match row_bounds {
         Some(row_bounds) => div()
@@ -608,12 +722,15 @@ fn render_block(
                 .gap_2()
                 .text_size(px(row_layout.font_size))
                 .line_height(px(row_layout.line_height))
-                .font_weight(if *level <= 2 {
-                    FontWeight::SEMIBOLD
+                .font_weight(style.heading_weight(document.format, *level as u8))
+                .text_color(rgb(palette.heading[if style.uses_editor_style {
+                    heading_index % 4
                 } else {
-                    FontWeight::MEDIUM
+                    heading_index.min(3)
+                }]))
+                .when(style.uses_editor_style, |e| {
+                    e.child(crate::typography::org_heading_bullet(*level as usize))
                 })
-                .text_color(rgb(palette.heading[heading_index.min(3)]))
                 .children(
                     parts
                         .todo
@@ -680,7 +797,9 @@ fn render_block(
                 .rows
                 .get(display_row)
                 .map(|visual| crate::preview::image_action(document, visual, path.clone()));
-            let interaction = interaction.cloned();
+            let interaction = interaction
+                .filter(|host| host.capabilities.open_image)
+                .cloned();
             div().w_full().child(
                 div()
                     .id(("reading-image", display_row))
@@ -703,7 +822,7 @@ fn render_block(
             )
         }
         BlockKind::Planning => div()
-            .font_family("Menlo")
+            .font_family(style.org_metadata_font())
             .text_size(px(row_layout.font_size))
             .line_height(px(row_layout.line_height))
             .text_color(rgb(palette.date))
@@ -718,13 +837,13 @@ fn render_block(
             interaction,
         ),
         BlockKind::FixedWidth => div()
-            .font_family("Menlo")
+            .font_family(style.org_metadata_font())
             .text_size(px(row_layout.font_size))
             .line_height(px(row_layout.line_height))
             .text_color(rgb(palette.code_foreground))
             .child(plain(text)),
         BlockKind::FootnoteDefinition => div()
-            .font_family("Menlo")
+            .font_family(style.org_metadata_font())
             .text_size(px(row_layout.font_size))
             .line_height(px(row_layout.line_height))
             .text_color(rgb(palette.link))
@@ -751,6 +870,11 @@ fn render_block(
                     interaction,
                 )
             } else {
+                let last = document
+                    .projection
+                    .rows
+                    .get(display_row + 1)
+                    .is_none_or(|next| next.block_id != row.block_id);
                 div()
                     .w_full()
                     .when(!row.continuation, |element| {
@@ -768,11 +892,7 @@ fn render_block(
                         display_runs.code_spans,
                         row_layout,
                         CodeRowRole::Body,
-                        document
-                            .projection
-                            .rows
-                            .get(display_row + 1)
-                            .is_none_or(|next| next.block_id != row.block_id),
+                        last,
                         style,
                         interaction.map(|interaction| (display_row, interaction)),
                     ))
@@ -867,7 +987,7 @@ fn render_plot_image(
     interaction: Option<&ReadingInteraction>,
 ) -> gpui::Div {
     use gpui::prelude::*;
-    let Some(interaction) = interaction else {
+    let Some(interaction) = interaction.filter(|host| host.capabilities.edit_document) else {
         return div().child(crate::plot::render_plot_surface(plot, false));
     };
     let panel = interaction.panel.clone();
@@ -1134,6 +1254,7 @@ fn reading_list_marker(
 ) -> gpui::Stateful<gpui::Div> {
     let palette = style.palette;
     if let Some(state) = &marker.checkbox {
+        let interaction = interaction.filter(|host| host.capabilities.edit_document);
         let action = document
             .projection
             .rows

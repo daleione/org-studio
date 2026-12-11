@@ -1,14 +1,14 @@
 //! Block chrome: decorated block rows, their backgrounds and the source
 //! gutter bars behind line-number cells.
 
-use gpui::{BorderStyle, Bounds, Corners, Edges, PaintQuad, Pixels, fill, point, px, quad, rgba};
+use gpui::{Bounds, PaintQuad, Pixels, fill, point, px};
 
 use crate::editor::syntax;
 use crate::theme::Theme;
 
 use super::state::PaintRow;
 use super::{
-    BLOCK_LEFT_INSET, BLOCK_RADIUS, BLOCK_RIGHT_INSET, BLOCK_TEXT_INSET, BLOCK_TEXT_RIGHT_PADDING,
+    BLOCK_LEFT_INSET, BLOCK_RIGHT_INSET, BLOCK_TEXT_INSET, BLOCK_TEXT_RIGHT_PADDING,
     BLOCK_VERTICAL_INSET, SOURCE_COPY_BUTTON_SPACE, SOURCE_GUTTER_INSET, SOURCE_GUTTER_WIDTH,
     SOURCE_TEXT_PADDING,
 };
@@ -188,30 +188,12 @@ fn editor_block_backgrounds(
                 return None;
             }
             let accent = editor_block_accent(&segment.kind, theme);
-            let radius = px(BLOCK_RADIUS);
-            let zero = px(0.0);
-            let border = px(1.0);
-            let corners = Corners {
-                top_left: if segment.open { radius } else { zero },
-                top_right: if segment.open { radius } else { zero },
-                bottom_right: if segment.close { radius } else { zero },
-                bottom_left: if segment.close { radius } else { zero },
-            };
-            let border_widths = Edges {
-                top: if segment.open { border } else { zero },
-                right: border,
-                bottom: if segment.close { border } else { zero },
-                left: border,
-            };
-            let fill_alpha = if segment.active { 0x11 } else { 0x0c };
-            let border_alpha = if segment.active { 0x57 } else { 0x2e };
-            Some(quad(
+            Some(crate::components::source_block::block_frame(
                 Bounds::from_corners(point(left, px(top)), point(right, px(bottom))),
-                corners,
-                rgba((accent << 8) | fill_alpha),
-                border_widths,
-                rgba((accent << 8) | border_alpha),
-                BorderStyle::default(),
+                accent,
+                segment.open,
+                segment.close,
+                segment.active,
             ))
         })
         .collect()
@@ -227,53 +209,15 @@ fn editor_source_gutter_backgrounds(
         .iter()
         .filter(|segment| segment.kind.is_source())
         .filter_map(|segment| {
-            let left = text_left + px(editor_block_left_inset(&segment.kind) + SOURCE_GUTTER_INSET);
-            let right = left + px(SOURCE_GUTTER_WIDTH);
-            if right >= text_right - px(BLOCK_RIGHT_INSET) {
-                return None;
-            }
-            let vertical_inset = if segment.kind.is_source() {
-                0.0
-            } else {
-                BLOCK_VERTICAL_INSET
-            };
-            let top = segment.top
-                + if segment.open {
-                    vertical_inset + SOURCE_GUTTER_INSET
-                } else {
-                    0.0
-                };
-            let bottom = segment.bottom
-                - if segment.close {
-                    vertical_inset + SOURCE_GUTTER_INSET
-                } else {
-                    0.0
-                };
-            if bottom <= top {
-                return None;
-            }
-            let accent = editor_block_accent(&segment.kind, theme);
-            let radius = px((BLOCK_RADIUS - SOURCE_GUTTER_INSET).max(0.0));
-            let zero = px(0.0);
-            let corners = Corners {
-                top_left: if segment.open { radius } else { zero },
-                top_right: zero,
-                bottom_right: zero,
-                bottom_left: if segment.close { radius } else { zero },
-            };
-            Some(quad(
-                Bounds::from_corners(point(left, px(top)), point(right, px(bottom))),
-                corners,
-                rgba((accent << 8) | 0x06),
-                Edges {
-                    top: zero,
-                    right: px(1.0),
-                    bottom: zero,
-                    left: zero,
-                },
-                rgba((accent << 8) | 0x24),
-                BorderStyle::default(),
-            ))
+            crate::components::source_block::gutter_frame(
+                Bounds::from_corners(
+                    point(text_left, px(segment.top)),
+                    point(text_right - px(BLOCK_RIGHT_INSET), px(segment.bottom)),
+                ),
+                editor_block_accent(&segment.kind, theme),
+                segment.open,
+                segment.close,
+            )
         })
         .collect()
 }

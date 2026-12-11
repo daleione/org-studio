@@ -316,6 +316,7 @@ pub fn render(
                 first_line..last_line,
                 usize::from(include_prefetch),
             );
+            let mut viewport_complete = true;
             for tile_start in tile_window.step_by(RASTER_TILE_ROWS) {
                 let tile_end = (tile_start + RASTER_TILE_ROWS).min(shape_rows.len());
                 let tile_rows = &shape_rows[tile_start..tile_end];
@@ -462,16 +463,18 @@ pub fn render(
                     .expect("minimap raster tile cache poisoned")
                     .image_or_fallback(key);
                 if is_visible_tile
-                    && let Some(image) = image
                     && tile_y + tile_height >= 0.0
                     && tile_y <= f32::from(bounds.size.height)
                 {
-                    tiles.push(RasterTilePaint {
-                        image,
-                        y: tile_y,
-                        width: width as f32,
-                        height: tile_height,
-                    });
+                    if let Some(image) = image {
+                        tiles.push(RasterTilePaint {
+                            image,
+                            y: tile_y,
+                            raster_scale: scale_factor,
+                        });
+                    } else {
+                        viewport_complete = false;
+                    }
                 }
                 if is_missing {
                     let request = RasterTileRequest {
@@ -586,25 +589,7 @@ pub fn render(
                 tiles,
                 media,
             );
-            let frame = if visible_request_count == 0 && !current_frame.tiles.is_empty() {
-                *shape_state
-                    .retained_style_frame
-                    .lock()
-                    .expect("retained minimap frame poisoned") = Some(current_frame.clone());
-                shape_state
-                    .retain_style_frame
-                    .store(false, Ordering::Release);
-                current_frame
-            } else if shape_state.retain_style_frame.load(Ordering::Acquire) {
-                shape_state
-                    .retained_style_frame
-                    .lock()
-                    .expect("retained minimap frame poisoned")
-                    .clone()
-                    .unwrap_or(current_frame)
-            } else {
-                current_frame
-            };
+            let frame = shape_state.frame_for_paint(current_frame, viewport_complete);
             debug_assert!(frame.is_coherent());
             *shape_line_index.lock().expect("active line index poisoned") =
                 Some(frame.line_index.clone());
@@ -638,10 +623,7 @@ pub fn render(
                 }
             }
             for tile in frame.tiles {
-                let image_bounds = Bounds::new(
-                    point(bounds.origin.x, bounds.origin.y + px(tile.y)),
-                    gpui::size(px(tile.width), px(tile.height)),
-                );
+                let image_bounds = tile.bounds(bounds.origin, window.scale_factor());
                 let _ = crate::document_preview::image(
                     window,
                     image_bounds,

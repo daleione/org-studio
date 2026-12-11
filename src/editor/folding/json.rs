@@ -7,22 +7,9 @@ use super::BlockRegion;
 use crate::document::{
     ByteOffset, ByteRange, DocumentSnapshot, LineIndex, RevisionDelta, TextSnapshot,
 };
-use crate::editor::brackets::{BracketRule, BracketSyntax};
+use crate::syntax_highlighting::brackets::{BracketRule, BracketSyntax};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
-
-const RULES: &[BracketRule] = &[
-    BracketRule {
-        container: "object",
-        open: "{",
-        close: "}",
-    },
-    BracketRule {
-        container: "array",
-        open: "[",
-        close: "]",
-    },
-];
 
 struct JsonContainer<'tree> {
     node: Node<'tree>,
@@ -167,10 +154,7 @@ impl JsonFoldTree {
     }
 
     pub(super) fn brackets(&self) -> Option<BracketSyntax<'_>> {
-        Some(BracketSyntax {
-            tree: self.tree.as_ref()?,
-            rules: RULES,
-        })
+        Some(BracketSyntax::json(self.tree.as_ref()?))
     }
 
     pub(super) fn can_fold(&self, line: u64) -> bool {

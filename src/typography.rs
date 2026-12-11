@@ -9,6 +9,75 @@ pub(crate) use text::{
     styled_text, styled_text_with_overrides,
 };
 
+pub(crate) const DOCUMENT_LINE_HEIGHT: f32 = 22.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BlockMetrics {
+    pub(crate) font_scale: f32,
+    pub(crate) font_weight: gpui::FontWeight,
+    pub(crate) line_height: f32,
+    pub(crate) before: f32,
+    pub(crate) after: f32,
+}
+
+impl Default for BlockMetrics {
+    fn default() -> Self {
+        Self {
+            font_scale: 1.0,
+            font_weight: gpui::FontWeight::NORMAL,
+            line_height: DOCUMENT_LINE_HEIGHT,
+            before: 0.0,
+            after: 0.0,
+        }
+    }
+}
+
+impl BlockMetrics {
+    pub(crate) fn heading(format: crate::document::DocumentFormat, level: u8) -> Self {
+        use crate::document::DocumentFormat;
+        let index = usize::from(level.saturating_sub(1)).min(3);
+        match format {
+            DocumentFormat::Org => {
+                let font_scale = [1.3, 1.2, 1.1, 1.0][index];
+                BlockMetrics {
+                    font_scale,
+                    font_weight: if level <= 2 {
+                        gpui::FontWeight::BOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    },
+                    line_height: DOCUMENT_LINE_HEIGHT * font_scale,
+                    ..Default::default()
+                }
+            }
+            DocumentFormat::Markdown => {
+                let (font_scale, line_height, before, after) = [
+                    (1.50, 34.0, 12.0, 5.0),
+                    (1.34, 30.0, 10.0, 4.0),
+                    (1.20, 27.0, 8.0, 3.0),
+                    (1.08, 24.0, 5.0, 2.0),
+                ][index];
+                BlockMetrics {
+                    font_scale,
+                    font_weight: gpui::FontWeight::BOLD,
+                    line_height,
+                    before,
+                    after,
+                }
+            }
+        }
+    }
+
+    pub(crate) fn scaled(self, scale: f32) -> Self {
+        Self {
+            line_height: self.line_height * scale,
+            before: self.before * scale,
+            after: self.after * scale,
+            ..self
+        }
+    }
+}
+
 const SYSTEM_FONT_FAMILY: &str = ".SystemUIFont";
 
 /// Font names live for the application lifetime. Reading styles can borrow them without leaking
@@ -158,6 +227,10 @@ pub(crate) fn table_font() -> gpui::Font {
 
 pub(crate) fn font_with_fallbacks(family: &str, defaults: &[&str]) -> gpui::Font {
     let mut font = gpui::font(normalize_family(family).to_owned());
+    // UIKit supplies the locale-specific Core Text cascade for the selected face.
+    if cfg!(target_os = "ios") {
+        return font;
+    }
     let mut names = fonts().fallbacks.clone();
     // Lazy StyledText overrides inherit this cascade when selecting a Chinese family.
     if [
@@ -265,6 +338,26 @@ impl Default for ContentFontSize {
     fn default() -> Self {
         Self::reset()
     }
+}
+
+pub(crate) const DOCUMENT_GUTTER_PADDING: f32 = 16.;
+pub(crate) fn document_gutter_width(lines: u64, font_size: f32, cx: &gpui::App) -> f32 {
+    let digits = lines.max(1).ilog10() + 1;
+    let font_id = cx.text_system().resolve_font(&editor_font());
+    let digit_width = ('0'..='9')
+        .filter_map(|digit| {
+            cx.text_system()
+                .advance(font_id, gpui::px(font_size), digit)
+                .ok()
+        })
+        .map(|advance| f32::from(advance.width))
+        .fold(0.0_f32, f32::max)
+        .max(1.0);
+    digits as f32 * digit_width + DOCUMENT_GUTTER_PADDING * 2.0
+}
+pub(crate) fn org_heading_bullet(level: usize) -> &'static str {
+    const BULLETS: [&str; 4] = ["◉", "○", "✸", "✿"];
+    BULLETS[level.saturating_sub(1) % BULLETS.len()]
 }
 
 #[cfg(test)]

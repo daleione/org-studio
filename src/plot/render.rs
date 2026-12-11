@@ -45,7 +45,7 @@ pub(crate) fn render_file(
         .compile_with_inputs(
             source,
             format,
-            format != OutputFormat::Pdf,
+            format.supports_per_page(),
             192.0,
             None,
             &inputs,

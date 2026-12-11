@@ -25,14 +25,24 @@ pub(crate) fn run_with_cache_cleanup<T>(operation: impl FnOnce() -> T) -> T {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OutputFormat {
+    #[cfg(not(target_os = "ios"))]
     Pdf,
     Png,
     Svg,
 }
 
 impl OutputFormat {
+    pub(crate) fn supports_per_page(self) -> bool {
+        match self {
+            #[cfg(not(target_os = "ios"))]
+            Self::Pdf => false,
+            Self::Png | Self::Svg => true,
+        }
+    }
+
     pub fn infer_from_path(path: &Path) -> Option<Self> {
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            #[cfg(not(target_os = "ios"))]
             "pdf" => Some(Self::Pdf),
             "png" => Some(Self::Png),
             "svg" => Some(Self::Svg),
@@ -132,7 +142,7 @@ impl TypstEngine {
         root: Option<&Path>,
         inputs: &BTreeMap<String, String>,
     ) -> Result<CompileOutput, CompileError> {
-        if per_page && format == OutputFormat::Pdf {
+        if per_page && !format.supports_per_page() {
             return Err(CompileError::Render(
                 "per-page output is only supported for PNG and SVG".into(),
             ));
